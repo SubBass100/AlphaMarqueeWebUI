@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -12,7 +14,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, protocol
@@ -49,7 +51,9 @@ class Services:
             "serial": self.link.status(),
             "mqtt": self.mqtt.status(),
             "weather": self.weather.snapshot(),
+            "storage": {"db_path": str(Path(self.cfg.data_dir) / "alpha4200c.db")},
             "presets": [p.model_dump() for p in self.store.list_presets()],
+            "recent": self.store.list_recent(),
             "limits": {
                 "text_file_size": self.cfg.sign.text_file_size,
                 "string_size": self.cfg.sign.string_size,
@@ -94,6 +98,18 @@ class LocationIn(BaseModel):
     longitude: float | None = Field(None, ge=-180, le=180)
     name: str | None = Field(None, max_length=100)
     units: str | None = Field(None, pattern="^(fahrenheit|celsius)$")
+
+
+DRAFT_KEY = "ui_draft"
+MAX_DRAFT_BYTES = 256 * 1024
+
+
+class BackupIn(BaseModel):
+    version: int = 1
+    presets: list[PresetIn] = Field(default_factory=list, max_length=500)
+    draft: dict | None = None
+    recent: list[dict] | None = Field(None, max_length=100)
+    weather_location: dict | None = None
 
 
 class ResolveIn(BaseModel):
@@ -156,7 +172,84 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
 
     @app.post("/api/display")
     async def display(req: DisplayRequest):
-        return await _respond(svc.manager.show(req, source="api"))
+        result = svc.manager.show(req, source="api")
+        # remember it (only non-default fields, so equal messages de-duplicate)
+        await run_in_threadpool(svc.store.add_recent, req.model_dump(exclude_none=True, exclude_defaults=True))
+        return await _respond(result)
+
+    # ------------------------------------------------------------ persistence
+    @app.get("/api/draft")
+    async def get_draft():
+        """The dashboard's unsaved work (editor, playlist, alert fields)."""
+        return svc.store.get(DRAFT_KEY) or {}
+
+    @app.put("/api/draft")
+    async def put_draft(request: Request):
+        raw = await request.body()
+        if len(raw) > MAX_DRAFT_BYTES:
+            raise HTTPException(413, "draft too large")
+        try:
+            draft = json.loads(raw or b"{}")
+        except json.JSONDecodeError as exc:
+            raise HTTPException(422, "draft must be JSON") from exc
+        if not isinstance(draft, dict):
+            raise HTTPException(422, "draft must be a JSON object")
+        await run_in_threadpool(svc.store.set, DRAFT_KEY, draft)
+        return {"ok": True}
+
+    @app.get("/api/recent")
+    async def recent():
+        return svc.store.list_recent()
+
+    @app.delete("/api/recent", status_code=204)
+    async def clear_recent():
+        svc.store.clear_recent()
+
+    @app.get("/api/backup")
+    async def backup():
+        """Everything you've created, as one JSON file (presets, draft, recent, weather)."""
+        loc = svc.weather.snapshot()
+        data = {
+            "version": 1,
+            "created_at": time.time(),
+            "presets": [p.model_dump(include={"name", "description", "request"}) for p in svc.store.list_presets()],
+            "draft": svc.store.get(DRAFT_KEY),
+            "recent": svc.store.list_recent(),
+            "weather_location": ({**loc["location"], "units": loc["units"]} if loc["location"] else None),
+            "last_state": svc.manager.snapshot()["base"],
+        }
+        stamp = time.strftime("%Y%m%d-%H%M")
+        return Response(
+            json.dumps(data, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="alpha4200c-backup-{stamp}.json"'},
+        )
+
+    @app.post("/api/backup")
+    async def restore(body: BackupIn):
+        """Restore a backup. Presets are merged by name (same name = replaced)."""
+        recent = []
+        for item in body.recent or []:
+            try:
+                req = DisplayRequest.model_validate(item.get("request", {}))
+            except Exception:
+                continue
+            recent.append({"request": req.model_dump(exclude_none=True), "ts": item.get("ts", time.time())})
+        for p in body.presets:
+            svc.store.upsert_preset(p)
+        if body.draft is not None:
+            svc.store.set(DRAFT_KEY, body.draft)
+        if body.recent is not None:
+            svc.store.set(svc.store.RECENT_KEY, recent[: svc.store.RECENT_MAX])
+        wl = body.weather_location
+        if wl and wl.get("latitude") is not None and wl.get("longitude") is not None:
+            await run_in_threadpool(
+                svc.weather.set_location,
+                latitude=float(wl["latitude"]), longitude=float(wl["longitude"]),
+                name=wl.get("name"), units=wl.get("units") if wl.get("units") in ("fahrenheit", "celsius") else None,
+            )
+        svc.mqtt.publish_status()
+        return {"ok": True, "presets": len(body.presets), "recent": len(recent), "draft": body.draft is not None}
 
     @app.post("/api/alert")
     async def alert(req: AlertRequest):

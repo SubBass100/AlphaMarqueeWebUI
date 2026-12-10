@@ -75,6 +75,7 @@ async function init() {
 
   matrix = new LedMatrix($("led"), cat);
   bind();
+  await loadDraft();
   await refreshStatus();
   updateEditorPreview();
   setInterval(refreshStatus, 2000);
@@ -137,6 +138,7 @@ function loadRequest(req) {
   if (req.special) $("special").value = req.special;
   syncFormVisibility();
   updateEditorPreview();
+  scheduleDraftSave();
 }
 
 // Mirror of DisplayManager._text_state / _live_state for the editor preview.
@@ -217,6 +219,7 @@ function syncFormVisibility() {
 
 let liveTimer;
 function onEdit() {
+  scheduleDraftSave();
   syncFormVisibility();
   updateEditorPreview();
   if ($("autolive").checked) {
@@ -237,6 +240,7 @@ async function send(req, btn, quiet = false) {
   return withBusy(btn, async () => {
     const r = await api("POST", "/api/display", req);
     applyDisplay(r.display);
+    refreshStatus();
     if (!quiet) toast(r.deferred ? "Saved. It will show when the alert ends." : `Sent (${r.packets} packet${r.packets === 1 ? "" : "s"} → ${r.target})`);
   });
 }
@@ -347,6 +351,7 @@ function currentPresetRequest() {
 
 function setEditing(p) {
   editingPreset = p;
+  scheduleDraftSave();
   $("editing").classList.toggle("hidden", !p);
   if (p) $("editing-name").textContent = p.name;
 }
@@ -359,6 +364,7 @@ const cssOf = (name) => {
 };
 
 function renderPlaylist() {
+  scheduleDraftSave();
   const ol = $("playlist");
   ol.innerHTML = "";
   if (!playlist.length) {
@@ -486,6 +492,7 @@ function renderStatus() {
     ["MQTT", m.enabled ? `${m.host}:${m.port} · ${m.messages_received} msgs` : "disabled"],
     m.last_error && ["MQTT error", m.last_error],
     ["Weather", weatherSummary(s.weather)],
+    ["Saved data", s.storage?.db_path],
     ["Limits", `text ${s.limits.text_file_size} B · string ${s.limits.string_size} chars`],
   ].filter(Boolean);
   const dl = $("status-dl");
@@ -496,6 +503,7 @@ function renderStatus() {
     dl.append(dt, dd);
   }
   renderPresets(s.presets);
+  renderRecent(s.recent || []);
   renderWeather(s.weather);
   updateSignPreview();
 }
@@ -671,6 +679,196 @@ function renderWeather(w) {
   $("wx-info").textContent = text;
   $("wx-query").placeholder = w.location ? `Currently: ${w.location.name}` : "City, ZIP/postcode, or lat,lon";
 }
+
+// ------------------------------------------------------------------ autosave (draft on the Pi)
+// The editor, playlist and alert fields are saved on the Pi as you work, so a
+// reload, reboot or update never loses them, and any device sees the same draft.
+let draftTimer = null, draftReady = false, restoringDraft = false, pendingEditId = null;
+
+function collectDraft() {
+  const v = (id) => $(id).value;
+  return {
+    v: 1,
+    ctype: contentType(), layout: layout(),
+    text1: v("text1"), text2: v("text2"),
+    color: v("color"), color2: v("color2"), font: v("font"), mode: v("mode"), special: v("special"),
+    playlist, plSeconds: v("pl-seconds"),
+    alert: { text: v("a-text"), seconds: v("a-seconds"), color: v("a-color"), mode: v("a-mode") },
+    countdown: { name: v("cd-name"), date: v("cd-date"), style: v("cd-style"), yearly: $("cd-yearly").checked },
+    datewx: { line1: v("dw-line1"), line2: v("dw-line2"), datefmt: v("dw-datefmt") },
+    editingPresetId: editingPreset?.id ?? null,
+    saved_at: Date.now(),
+  };
+}
+
+function setDraftStatus(text, err = false) {
+  const el = $("draft-status");
+  el.textContent = text;
+  el.classList.toggle("err", err);
+}
+
+function scheduleDraftSave() {
+  if (!draftReady || restoringDraft) return;
+  setDraftStatus("Saving…");
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 600);
+}
+
+async function saveDraft() {
+  draftTimer = null;
+  try {
+    await api("PUT", "/api/draft", collectDraft());
+    setDraftStatus("✓ Saved on the Pi");
+  } catch (e) {
+    setDraftStatus(`Not saved: ${e.message}`, true);
+  }
+}
+
+// Save immediately if the tab is closed/reloaded while a save is pending.
+function flushDraft() {
+  if (!draftTimer) return;
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  fetch("/api/draft", {
+    method: "PUT", keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(collectDraft()),
+  }).catch(() => {});
+}
+window.addEventListener("pagehide", flushDraft);
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && flushDraft());
+// Any field edited by hand (text, selects, playlist seconds, alert, builders) autosaves.
+document.addEventListener("input", (e) => e.target.closest("main") && e.target.id !== "restore-file" && scheduleDraftSave());
+document.addEventListener("change", (e) => e.target.closest("main") && e.target.id !== "restore-file" && scheduleDraftSave());
+
+function applyDraft(d) {
+  restoringDraft = true;
+  try {
+    const set = (id, val) => { if (val !== undefined && val !== null) $(id).value = val; };
+    for (const k of ["text1", "text2", "color", "color2", "font", "mode", "special"]) set(k, d[k]);
+    if (d.layout) setLayout(d.layout);
+    if (d.countdown) {
+      set("cd-name", d.countdown.name); set("cd-date", d.countdown.date); set("cd-style", d.countdown.style);
+      $("cd-yearly").checked = d.countdown.yearly !== false;
+    }
+    if (d.datewx) { set("dw-line1", d.datewx.line1); set("dw-line2", d.datewx.line2); set("dw-datefmt", d.datewx.datefmt); }
+    setContentType(["text", "countdown", "datewx"].includes(d.ctype) ? d.ctype : "text");
+    if (Array.isArray(d.playlist)) playlist = d.playlist;
+    set("pl-seconds", d.plSeconds);
+    if (d.alert) {
+      set("a-text", d.alert.text); set("a-color", d.alert.color); set("a-mode", d.alert.mode);
+      if (d.alert.seconds) { set("a-seconds", d.alert.seconds); $("a-seconds").dataset.init = 1; }
+    }
+    pendingEditId = d.editingPresetId ?? null;
+    syncFormVisibility();
+    renderPlaylist();
+  } finally {
+    restoringDraft = false;
+  }
+}
+
+async function loadDraft() {
+  try {
+    const d = await api("GET", "/api/draft");
+    if (d && Object.keys(d).length) {
+      applyDraft(d);
+      setDraftStatus("✓ Restored from the Pi");
+    }
+  } catch (e) {
+    setDraftStatus(`Couldn't load saved draft: ${e.message}`, true);
+  }
+  draftReady = true;
+}
+
+// ------------------------------------------------------------------ recent messages
+let lastRecentJson = "";
+function renderRecent(items) {
+  // resume "Editing <preset>" from the saved draft once presets are known
+  if (pendingEditId != null && lastStatus?.presets) {
+    const p = lastStatus.presets.find((x) => x.id === pendingEditId);
+    pendingEditId = null;
+    if (p) { restoringDraft = true; setEditing(p); restoringDraft = false; }
+  }
+  const json = JSON.stringify(items);
+  if (json === lastRecentJson) return;
+  lastRecentJson = json;
+  const ul = $("recent");
+  ul.innerHTML = "";
+  if (!items.length) {
+    ul.innerHTML = '<li class="empty">Messages you send show up here</li>';
+    return;
+  }
+  for (const item of items) {
+    const req = item.request;
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="swatch"></span><div class="grow"><div class="meta"></div><div class="meta when"></div></div>
+      <button type="button" class="small-btn primary">Show</button>
+      <button type="button" class="small-btn">Edit</button>
+      <button type="button" class="small-btn ghost" title="Save as preset">★</button>`;
+    li.querySelector(".swatch").style.background = cssOf(req.color || req.pages?.[0]?.color || defaults().color);
+    li.querySelector(".meta").textContent = summarize(req);
+    const when = new Date(item.ts * 1000);
+    li.querySelector(".when").textContent = when.toDateString() === new Date().toDateString()
+      ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : when.toLocaleDateString([], { month: "short", day: "numeric" });
+    const [show, editBtn, star] = li.querySelectorAll("button");
+    show.onclick = (e) => send(structuredClone(req), e.target);
+    editBtn.onclick = () => {
+      setEditing(null);
+      playlist = [];
+      renderPlaylist();
+      loadRequest(structuredClone(req));
+      document.querySelector("input[name=pvsrc][value=editor]").checked = true;
+      previewSource = "editor";
+      updateEditorPreview();
+      $("text1").focus();
+    };
+    star.onclick = (e) => {
+      const name = prompt("Save as preset named:");
+      if (!name) return;
+      withBusy(e.target, async () => {
+        await api("POST", "/api/presets", { name, request: req });
+        toast(`Saved preset "${name}"`);
+        refreshStatus();
+      });
+    };
+    ul.append(li);
+  }
+}
+
+$("btn-clearrecent").onclick = (e) => {
+  if (!confirm("Clear the list of recent messages? Presets are not affected.")) return;
+  withBusy(e.target, async () => { await api("DELETE", "/api/recent"); refreshStatus(); });
+};
+
+// ------------------------------------------------------------------ backup / restore
+$("restore-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    return toast("That file isn't a valid backup (not JSON)", true);
+  }
+  const n = data.presets?.length ?? 0;
+  if (!confirm(`Restore ${n} preset${n === 1 ? "" : "s"}, the message editor and recent messages from this backup?\nPresets with the same name are replaced.`)) return;
+  try {
+    const r = await api("POST", "/api/backup", data);
+    lastPresetsJson = lastRecentJson = "";
+    draftReady = false;
+    await loadDraft();
+    await refreshStatus();
+    updateEditorPreview();
+    toast(`Restored ${r.presets} preset${r.presets === 1 ? "" : "s"} and ${r.recent} recent message${r.recent === 1 ? "" : "s"}`);
+  } catch (err) {
+    toast(`Restore failed: ${err.message}`, true);
+  }
+});
+document.querySelector("label.btn[tabindex]").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("restore-file").click(); }
+});
 
 renderPlaylist();
 init().catch((e) => toast(`Failed to load: ${e.message}`, true));

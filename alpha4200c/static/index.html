@@ -33,7 +33,7 @@
   <div class="grid">
     <!-- ===================================================== compose -->
     <section class="card">
-      <div class="card-head"><h2>Message</h2>
+      <div class="card-head"><h2>Message <span id="draft-status" class="draft-status" role="status" aria-live="polite"></span></h2>
         <div class="seg" role="radiogroup" aria-label="Layout">
           <label><input type="radio" name="layout" value="single" checked> 1 line</label>
           <label><input type="radio" name="layout" value="double"> 2 lines</label>
@@ -166,12 +166,29 @@
       </section>
 
       <section class="card">
+        <div class="card-head"><h2>Recent <small>last 20 sent, kept on the Pi</small></h2>
+          <button type="button" id="btn-clearrecent" class="small-btn ghost">Clear</button>
+        </div>
+        <ul id="recent" class="list presets"></ul>
+      </section>
+
+      <section class="card">
         <h2>Sign</h2>
         <div class="actions">
           <button type="button" id="btn-clear">Clear display</button>
           <button type="button" id="btn-reinit" title="Re-send memory allocation (E$) and redraw. Use after the sign loses power.">Re-initialise</button>
         </div>
         <dl id="status-dl" class="kv"></dl>
+        <h3>Your data</h3>
+        <p class="muted small">
+          Presets, recent messages, your weather location and the message editor (including the playlist) are saved on
+          the Pi automatically, and survive reboots and updates. Download a backup before reinstalling or replacing the SD card.
+        </p>
+        <div class="actions">
+          <a id="btn-backup" class="btn" href="/api/backup" download>Download backup</a>
+          <label class="btn" tabindex="0">Restore backup…
+            <input type="file" id="restore-file" accept="application/json,.json" class="visually-hidden"></label>
+        </div>
       </section>
     </div>
   </div>

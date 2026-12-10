@@ -264,6 +264,35 @@ as codes:
   current screen's text and does not touch the timer.
 - `snapshot()["rotation"]` = `{index, count, seconds, next_in}` or null.
 
+## Persistence (nothing the user makes may be lost on reboot/update)
+
+Everything lives in one SQLite file, `<data_dir>/alpha4200c.db` (path shown in
+`GET /api/status` → `storage.db_path`, and in the dashboard's Sign card):
+
+| What | Where | Written |
+|---|---|---|
+| Presets | `presets` table | on create/update/delete |
+| Sign state (redrawn at boot) | kv `last_state` | immediately; live updates throttled to `persist_interval`; flushed on shutdown |
+| Dashboard draft: editor fields, content builders, **rotation playlist + seconds**, alert fields, preset being edited | kv `ui_draft` (`GET/PUT /api/draft`, opaque JSON ≤ 256 KB) | UI autosaves 600 ms after any edit; `pagehide` flushes with `keepalive` fetch |
+| Recent sent messages (20, de-duplicated; consecutive live updates collapse) | kv `recent` (`GET/DELETE /api/recent`, also in status) | on every `POST /api/display` |
+| Weather location + units | kv `weather_location` | on set |
+
+Rules:
+- The **browser keeps no state of its own**. Any new UI state that the user
+  would miss after a reload must go into `collectDraft()` / `applyDraft()` in
+  `app.js`. A relative `data_dir` is resolved against the config
+  file's folder (or the project folder), **never the CWD**. Otherwise a manual
+  run from `~` would silently use a different, empty database.
+- `data/`, `config.yaml` and `.env` are git-ignored, so `git pull` never
+  touches them. Never add a step that deletes `data/` to setup or update
+  scripts.
+- `GET /api/backup` downloads a JSON file with presets, draft, recent, weather
+  location and last state. `POST /api/backup` restores it, merging presets by
+  name (case-insensitive; same name is replaced). This covers a reinstall or
+  a new SD card.
+- Tests in `tests/test_persistence.py` simulate reboots by building a second
+  app on the same `data_dir`. Keep adding to them when new state appears.
+
 ## Alerts
 
 `POST /api/alert` (or MQTT `<base>/alert`) shows a high-priority message for N

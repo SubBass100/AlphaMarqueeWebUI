@@ -66,6 +66,15 @@ button {
   background: #2a2e35; border: 1px solid #3a3f48; border-radius: 7px; padding: 7px 13px; cursor: pointer;
 }
 button:hover { background: #343943; }
+.btn {
+  display: inline-block; background: #2a2e35; border: 1px solid #3a3f48; border-radius: 7px; padding: 7px 13px;
+  cursor: pointer; color: var(--text); text-decoration: none; font-size: 14px;
+}
+.btn:hover { background: #343943; }
+.btn:focus-within, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.draft-status { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.draft-status.err { color: var(--red); }
 button:disabled { opacity: .5; cursor: progress; }
 button.primary { background: #a86a00; border-color: #c98000; color: #fff; }
 button.primary:hover { background: #c07a00; }

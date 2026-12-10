@@ -112,6 +112,35 @@ class Store:
             self._db.commit()
         return cur.rowcount > 0
 
+    def upsert_preset(self, data: PresetIn) -> Preset:
+        """Create, or update the preset with the same name (used by restore)."""
+        existing = self.find_preset(data.name)
+        if existing and existing.name.lower() == data.name.lower():
+            return self.update_preset(existing.id, data)  # type: ignore[return-value]
+        return self.create_preset(data)
+
+    # ---------------------------------------------------------------- recent
+    RECENT_KEY = "recent"
+    RECENT_MAX = 20
+
+    def list_recent(self) -> list[dict]:
+        return self.get(self.RECENT_KEY) or []
+
+    def add_recent(self, request: dict) -> None:
+        """Remember a sent message (newest first, de-duplicated).
+
+        Consecutive live updates collapse into one entry, so typing with
+        "Live while typing" doesn't flood the list.
+        """
+        items = [r for r in self.list_recent() if r.get("request") != request]
+        if request.get("live") and items and items[0].get("request", {}).get("live"):
+            items.pop(0)
+        items.insert(0, {"request": request, "ts": time.time()})
+        self.set(self.RECENT_KEY, items[: self.RECENT_MAX])
+
+    def clear_recent(self) -> None:
+        self.set(self.RECENT_KEY, [])
+
     # ---------------------------------------------------------------- kv
     def get(self, key: str):
         with self._lock:

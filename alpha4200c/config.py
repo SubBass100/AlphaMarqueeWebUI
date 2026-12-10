@@ -76,6 +76,8 @@ class AppConfig(BaseModel):
     log_level: str = "INFO"
 
 
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+
 _SECTIONS = ("serial", "sign", "mqtt", "weather", "web")
 
 
@@ -128,4 +130,13 @@ def load_config(path: str | os.PathLike | None = None, *, use_env: bool = True) 
 
     if use_env:
         data = _merge(data, _env_overrides(dict(os.environ)))
-    return AppConfig.model_validate(data)
+    cfg = AppConfig.model_validate(data)
+    # A relative data_dir is anchored to the config file's folder (or the project
+    # folder), never to whatever directory the service happened to start in, so
+    # presets and drafts are found again after a reboot, update or manual run.
+    if cfg.data_dir != ":memory:" and not Path(cfg.data_dir).expanduser().is_absolute():
+        base = p.resolve().parent if p.is_file() else PROJECT_DIR
+        cfg.data_dir = str((base / cfg.data_dir).resolve())
+    else:
+        cfg.data_dir = str(Path(cfg.data_dir).expanduser()) if cfg.data_dir != ":memory:" else cfg.data_dir
+    return cfg

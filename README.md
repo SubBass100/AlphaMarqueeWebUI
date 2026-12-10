@@ -22,6 +22,20 @@ ALPHA_SERIAL_MODE=mock .venv/bin/python -m alpha4200c
 .venv/bin/pytest -q
 ```
 
+## Your data is kept on the Pi
+
+Presets, recent messages, the weather location, what's on the sign, and the
+dashboard's editor (including the rotation playlist and its seconds) are all
+saved on the Pi in `data/alpha4200c.db`. They survive reboots, service
+restarts, `git pull` updates and browser reloads, and every device sees the
+same thing. Use **Download backup / Restore backup** in the Sign card before
+reinstalling or moving to a new SD card. From the command line:
+
+```bash
+curl -o alpha4200c-backup.json localhost:8080/api/backup
+curl -X POST localhost:8080/api/backup -H 'Content-Type: application/json' -d @alpha4200c-backup.json
+```
+
 ## REST API
 
 Interactive docs are at `/docs`.
