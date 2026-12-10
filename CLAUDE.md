@@ -299,8 +299,8 @@ as codes:
   - If the file would exceed `text_file_size`, it falls back to Pi switching;
     each screen is then padded with hold copies (`_screen_segments`) so the
     transition still plays once, but the sign blanks between pages.
-  - Assumes a Hold page replacing an identical Hold page is invisible on the
-    sign *(unverified on this unit)*. If it flickers, tick ↻ on the pages.
+  - A Hold page replacing an identical Hold page is invisible on the sign
+    (**verified on the real 4200C**: play-once playlists run smoothly).
 - Order of preference for a timed playlist: seamless STRING swaps (exact
   timing) > sign-run sequence (approximate) > Pi-timed TEXT writes.
 - The rotation is bound to the state object (`_rot_state`). Any new state,
