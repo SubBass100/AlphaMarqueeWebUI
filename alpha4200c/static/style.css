@@ -116,7 +116,10 @@ ol.list li::before { counter-increment: page; content: counter(page); color: var
 .dur.paired { font-style: italic; }
 .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 
-.editing { background: #2b2210; border: 1px solid #6b4a10; border-radius: 7px; padding: 6px 10px; margin-bottom: 10px; display: flex; gap: 8px; align-items: center; }
+.editing { background: #2b2210; border: 1px solid #6b4a10; border-radius: 7px; padding: 6px 10px; margin-bottom: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.editing span { flex: 1; min-width: 180px; }
+.list li.editing-row { border-color: var(--accent); background: #2b2210; }
+.list li .meta + .meta.line2txt { margin-top: 1px; }
 
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 12px 0 0; font-size: 12px; }
 .kv dt { color: var(--muted); }

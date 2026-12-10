@@ -268,7 +268,10 @@ function bind() {
   $("btn-live").onclick = (e) => send(formRequest(true), e.target);
 
   // playlist
+  $("btn-pageupdate").onclick = commitPageEdit;
+  $("btn-pagecancel").onclick = cancelPageEdit;
   $("btn-addpage").onclick = () => {
+    if (editingPage) return commitPageEdit();
     const r = formRequest(false);
     const st = requestToState(r);
     const secs = parseDuration($("pl-seconds").value);
@@ -286,7 +289,10 @@ function bind() {
     renderPlaylist();
     toast(secs ? `Every page shows for ${secs} s` : "Pages use the sign's own timing");
   };
-  $("btn-clearplaylist").onclick = () => { playlist = []; renderPlaylist(); };
+  $("btn-clearplaylist").onclick = () => {
+    if (playlist.length && !confirm("Remove every page from the playlist?")) return;
+    playlist = []; editingPage = null; renderPlaylist();
+  };
   $("btn-pvplaylist").onclick = () => {
     if (!playlist.length) return toast("The playlist is empty", true);
     document.querySelector("input[name=pvsrc][value=editor]").checked = true;
@@ -297,6 +303,7 @@ function bind() {
   };
   $("btn-sendplaylist").onclick = (e) => {
     if (!playlist.length) return toast("Add at least one page", true);
+    if (editingPage) commitPageEdit(); // include the page being edited
     send({ pages: playlist }, e.target);
   };
 
@@ -371,32 +378,114 @@ function renderPlaylist() {
     ol.innerHTML = '<li class="empty">Empty. Add pages to build a rotation of messages.</li>';
     return;
   }
-  playlist.forEach((p, i) => {
+  // One row per screen: a top line followed by a bottom line shows together,
+  // so the pair is edited, timed, moved and removed as one page.
+  const groups = playlistGroups();
+  groups.forEach((g, n) => {
+    const p = playlist[g.start];
+    const bottom = g.count === 2 ? playlist[g.start + 1] : null;
     const li = document.createElement("li");
-    // a bottom line directly after a top line is shown with it, so it shares its time
-    const paired = p.position === "bottom" && playlist[i - 1]?.position === "top";
+    if (p === editingPage) li.classList.add("editing-row");
     li.innerHTML = `<span class="swatch"></span><div class="grow"><div class="meta"></div></div>
-      ${paired
-        ? '<span class="dur paired">with line above</span>'
-        : `<label class="dur"><input type="number" min="1" max="3600" step="1" placeholder="auto"
-             aria-label="Seconds to show page ${i + 1}"> s</label>`}
-      <button type="button" class="small-btn ghost" title="Move up">↑</button>
-      <button type="button" class="small-btn ghost" title="Remove">✕</button>`;
+      <label class="dur"><input type="number" min="1" max="3600" step="1" placeholder="auto"
+         aria-label="Seconds to show page ${n + 1}"> s</label>
+      <button type="button" class="small-btn" title="Edit this page in the editor above">Edit</button>
+      <button type="button" class="small-btn ghost" title="Move up" aria-label="Move page ${n + 1} up">↑</button>
+      <button type="button" class="small-btn ghost" title="Remove" aria-label="Remove page ${n + 1}">✕</button>`;
     li.querySelector(".swatch").style.background = cssOf(p.color || defaults().color);
-    li.querySelector(".meta").textContent = `${p.text || "(blank)"} · ${p.mode}${p.position !== "middle" ? " · " + p.position : ""}`;
+    const extra = p.position !== "middle" && !bottom ? ` · ${p.position}` : "";
+    li.querySelector(".meta").textContent = bottom
+      ? `${p.text || "(blank)"} / ${bottom.text || "(blank)"} · ${p.mode} · 2 lines`
+      : `${p.text || "(blank)"} · ${p.mode}${extra}`;
     const dur = li.querySelector(".dur input");
-    if (dur) {
+    dur.value = p.duration ?? "";
+    dur.addEventListener("change", () => {
+      p.duration = parseDuration(dur.value);
+      if (bottom) bottom.duration = null;
       dur.value = p.duration ?? "";
-      dur.addEventListener("change", () => {
-        p.duration = parseDuration(dur.value);
-        dur.value = p.duration ?? "";
-      });
-    }
-    const [up, rm] = li.querySelectorAll("button");
-    up.onclick = () => { if (i) { [playlist[i - 1], playlist[i]] = [playlist[i], playlist[i - 1]]; renderPlaylist(); } };
-    rm.onclick = () => { playlist.splice(i, 1); renderPlaylist(); };
+    });
+    const [editBtn, up, rm] = li.querySelectorAll("button");
+    editBtn.onclick = () => editPlaylistPage(g.start);
+    up.onclick = () => {
+      if (!n) return;
+      const prev = groups[n - 1];
+      const moved = playlist.splice(g.start, g.count);
+      playlist.splice(prev.start, 0, ...moved);
+      renderPlaylist();
+    };
+    rm.onclick = () => {
+      if (p === editingPage) editingPage = null;
+      playlist.splice(g.start, g.count);
+      renderPlaylist();
+    };
     ol.append(li);
   });
+  updatePageEditUI();
+}
+
+// [{start, count}] screens: count 2 for a top line followed by a bottom line
+function playlistGroups() {
+  const groups = [];
+  for (let i = 0; i < playlist.length; ) {
+    const count = playlist[i].position === "top" && playlist[i + 1]?.position === "bottom" ? 2 : 1;
+    groups.push({ start: i, count });
+    i += count;
+  }
+  return groups;
+}
+
+// ------------------------------------------------------------------ edit a playlist page
+let editingPage = null; // the playlist page object (top line of a pair) loaded in the editor
+
+function pageNumber(page) {
+  const idx = playlist.indexOf(page);
+  return playlistGroups().findIndex((g) => g.start === idx) + 1;
+}
+
+function editPlaylistPage(i) {
+  const p = playlist[i];
+  const b = p.position === "top" && playlist[i + 1]?.position === "bottom" ? playlist[i + 1] : null;
+  editingPage = p;
+  loadRequest(b
+    ? { layout: "double", text: p.text, text2: b.text, color: p.color, color2: b.color,
+        font: p.font, mode: p.mode, special: p.special }
+    : { layout: "single", text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special });
+  renderPlaylist();
+  $("compose").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("text1").focus({ preventScroll: true });
+}
+
+function commitPageEdit() {
+  const idx = playlist.indexOf(editingPage);
+  if (idx < 0) { editingPage = null; renderPlaylist(); return false; }
+  const n = pageNumber(editingPage);
+  const old = playlist[idx];
+  const count = old.position === "top" && playlist[idx + 1]?.position === "bottom" ? 2 : 1;
+  const pages = requestToState(formRequest(false)).pages;
+  pages[0].duration = old.duration ?? null; // keep its seconds
+  if (pages.length === 1 && count === 1 && !["top", "bottom"].includes(old.position)) pages[0].position = old.position;
+  playlist.splice(idx, count, ...pages);
+  editingPage = null;
+  renderPlaylist();
+  toast(`Page ${n} updated`);
+  return true;
+}
+
+function cancelPageEdit() {
+  editingPage = null;
+  renderPlaylist();
+}
+
+function updatePageEditUI() {
+  if (editingPage && !playlist.includes(editingPage)) editingPage = null;
+  const n = editingPage ? pageNumber(editingPage) : 0;
+  $("page-editing").classList.toggle("hidden", !editingPage);
+  if (editingPage) {
+    $("page-editing-name").textContent = `page ${n}`;
+    $("btn-pageupdate").textContent = `Update page ${n}`;
+  }
+  $("btn-addpage").textContent = editingPage ? `✓ Update page ${n}` : "+ Add current as page";
+  $("btn-addpage").classList.toggle("primary", !!editingPage);
 }
 
 function parseDuration(v) {
@@ -697,6 +786,7 @@ function collectDraft() {
     countdown: { name: v("cd-name"), date: v("cd-date"), style: v("cd-style"), yearly: $("cd-yearly").checked },
     datewx: { line1: v("dw-line1"), line2: v("dw-line2"), datefmt: v("dw-datefmt") },
     editingPresetId: editingPreset?.id ?? null,
+    editingPageIndex: editingPage ? playlist.indexOf(editingPage) : null,
     saved_at: Date.now(),
   };
 }
@@ -754,6 +844,7 @@ function applyDraft(d) {
     if (d.datewx) { set("dw-line1", d.datewx.line1); set("dw-line2", d.datewx.line2); set("dw-datefmt", d.datewx.datefmt); }
     setContentType(["text", "countdown", "datewx"].includes(d.ctype) ? d.ctype : "text");
     if (Array.isArray(d.playlist)) playlist = d.playlist;
+    editingPage = Number.isInteger(d.editingPageIndex) ? playlist[d.editingPageIndex] ?? null : null;
     set("pl-seconds", d.plSeconds);
     if (d.alert) {
       set("a-text", d.alert.text); set("a-color", d.alert.color); set("a-mode", d.alert.mode);

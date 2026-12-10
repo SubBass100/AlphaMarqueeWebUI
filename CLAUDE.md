@@ -263,6 +263,13 @@ as codes:
   restarts at page 1. The dynamic ticker (`force=False`) only refreshes the
   current screen's text and does not touch the timer.
 - `snapshot()["rotation"]` = `{index, count, seconds, next_in}` or null.
+- Dashboard playlist (`app.js`): one row per *screen*. `playlistGroups()`
+  groups a top+bottom pair, so Edit, ↑, ✕ and seconds act on the pair
+  (the duration lives on the top page). **Edit** loads the screen into the
+  editor and tracks it by object identity (`editingPage`), so moving rows
+  doesn't break it. "Update page N" splices the editor's pages back in, keeping
+  the duration and any non-top/bottom position. "Send rotation" commits an
+  open edit first. `editingPageIndex` is part of the autosaved draft.
 
 ## Persistence (nothing the user makes may be lost on reboot/update)
 
