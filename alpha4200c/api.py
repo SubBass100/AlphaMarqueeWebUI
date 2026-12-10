@@ -111,7 +111,7 @@ class LocationIn(BaseModel):
 
 
 DRAFT_KEY = "ui_draft"
-MAX_DRAFT_BYTES = 256 * 1024
+MAX_DRAFT_BYTES = 2 * 1024 * 1024  # the animation builder keeps its frames in the draft
 
 
 class BackupIn(BaseModel):
@@ -126,8 +126,9 @@ class BackupIn(BaseModel):
 
 
 class TimingIn(BaseModel):
-    hold_seconds: float = Field(..., ge=0.5, le=60)
+    hold_seconds: float | None = Field(None, ge=0.5, le=60)
     transition_seconds: float | None = Field(None, ge=0, le=60)
+    nohold_seconds: float | None = Field(None, ge=0.02, le=10)
 
 
 class ResolveIn(BaseModel):
@@ -279,14 +280,23 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             restored_graphics += 1
         for item in body.animations or []:
             name, data = str(item.get("name", "")).strip(), item.get("data")
-            if name and not name.isdigit() and isinstance(data, dict):
-                svc.store.upsert_graphic("animation", name, data)
-                restored_graphics += 1
+            if not name or name.isdigit() or not isinstance(data, dict):
+                continue
+            try:  # re-validate: a hand-edited backup must not break rendering
+                norm = graphics_format.validate(graphics_format.to_document(name, "animation", data))
+            except (graphics_format.FormatError, KeyError, TypeError):
+                continue
+            norm.pop("warnings", None)
+            norm.pop("name", None)
+            svc.store.upsert_graphic("animation", name, norm)
+            restored_graphics += 1
         st = body.sign_timing
         if isinstance(st, dict):
             try:
                 t = TimingIn.model_validate(st)
-                await run_in_threadpool(svc.manager.set_timing, t.hold_seconds, t.transition_seconds)
+                await run_in_threadpool(
+                    svc.manager.set_timing, t.hold_seconds, t.transition_seconds, t.nohold_seconds
+                )
             except Exception:
                 pass
         svc.mqtt.publish_status()
@@ -326,8 +336,9 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             return {"ok": False, "errors": exc.errors, "warnings": []}
         warnings = norm.pop("warnings", [])
         st = graphics_format.stats(norm, svc.cfg.serial.baudrate, svc.cfg.serial.wakeup_nuls)
+        sign = svc.manager.anim_report(norm) if norm["kind"] == "animation" else None
         return {
-            "ok": True, "errors": [], "warnings": warnings, "normalized": norm, "stats": st,
+            "ok": True, "errors": [], "warnings": warnings, "normalized": norm, "stats": st, "sign": sign,
             "preview": {
                 "width": norm["width"], "height": norm["height"], "x": norm["x"], "y": norm["y"],
                 "frames": graphics_format.bake(norm), "delays": [f["delay_ms"] for f in norm["frames"]],
@@ -339,6 +350,79 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     async def validate_graphic(request: Request):
         """Check an alpha-anim document (docs/animation-format.md). Saves nothing."""
         return _validated(await _json_body(request))
+
+    # ------------------------------------------------------------ animations
+    def _anim_data(doc) -> tuple[str, dict]:
+        """Validated (name, normalized document) or a 422 listing every error."""
+        if isinstance(doc, dict) and "kind" not in doc:
+            doc = {**doc, "kind": "animation"}
+        try:
+            norm = graphics_format.validate(doc)
+        except graphics_format.FormatError as exc:
+            raise HTTPException(422, {"message": "invalid alpha-anim document", "errors": exc.errors}) from exc
+        if norm["kind"] != "animation":
+            raise HTTPException(422, "this is an icon document: save it with POST /api/icons")
+        name = str(norm.pop("name", "") or "").strip()
+        if not name or name.isdigit():
+            raise HTTPException(422, "the animation needs a \"name\" (not just digits)")
+        norm.pop("warnings", None)
+        return name, norm
+
+    def _anim_summary(g: dict) -> dict:
+        d = g["data"]
+        return {
+            "id": g["id"], "name": g["name"], "width": d["width"], "height": d["height"],
+            "x": d.get("x", 0), "y": d.get("y", 0), "frames": len(d["frames"]),
+            "repeat": d.get("repeat", 0), "cycle_ms": sum(f["delay_ms"] for f in d["frames"]),
+            "thumb": d["frames"][0]["rows"], "updated_at": g.get("updated_at"),
+        }
+
+    @app.get("/api/animations")
+    async def list_animations():
+        """Saved animations (summary + first frame; GET one for all frames)."""
+        return [_anim_summary(g) for g in svc.store.list_graphics("animation")]
+
+    @app.post("/api/animations", status_code=201)
+    async def create_animation(request: Request):
+        """Body: an alpha-anim document with a "name" (docs/animation-format.md)."""
+        name, norm = _anim_data(await _json_body(request))
+        try:
+            g = svc.store.create_graphic("animation", name, norm)
+        except DuplicateName as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {**g, "sign": svc.manager.anim_report(norm)}
+
+    @app.get("/api/animations/{gid}")
+    async def get_animation(gid: int):
+        g = svc.store.get_graphic("animation", gid)
+        if not g:
+            raise HTTPException(404, "animation not found")
+        return {**g, "sign": svc.manager.anim_report(g["data"])}
+
+    @app.get("/api/animations/{gid}/export")
+    async def export_animation(gid: int):
+        """The animation as a portable alpha-anim document."""
+        g = svc.store.get_graphic("animation", gid)
+        if not g:
+            raise HTTPException(404, "animation not found")
+        return graphics_format.to_document(g["name"], "animation", g["data"])
+
+    @app.put("/api/animations/{gid}")
+    async def update_animation(gid: int, request: Request):
+        name, norm = _anim_data(await _json_body(request))
+        try:
+            g = svc.store.update_graphic("animation", gid, name, norm)
+        except DuplicateName as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not g:
+            raise HTTPException(404, "animation not found")
+        await _respond(Result(await run_in_threadpool(svc.manager.redraw)))
+        return {**g, "sign": svc.manager.anim_report(norm)}
+
+    @app.delete("/api/animations/{gid}", status_code=204)
+    async def delete_animation(gid: int):
+        if not svc.store.delete_graphic("animation", gid):
+            raise HTTPException(404, "animation not found")
 
     # ------------------------------------------------------------ icons
     @app.get("/api/icons/builtin")
@@ -390,7 +474,9 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
 
     @app.put("/api/sign/timing")
     async def put_timing(body: TimingIn):
-        return await run_in_threadpool(svc.manager.set_timing, body.hold_seconds, body.transition_seconds)
+        return await run_in_threadpool(
+            svc.manager.set_timing, body.hold_seconds, body.transition_seconds, body.nohold_seconds
+        )
 
     @app.post("/api/reinit")
     async def reinit():

@@ -45,6 +45,12 @@ class SignConfig(BaseModel):
     # Measure with the dashboard's Sign timing test; the dashboard value wins.
     hold_seconds: float = Field(4.0, ge=0.5, le=60)
     transition_seconds: float = Field(1.0, ge=0, le=60)
+    # how long a no-hold page (\x09) stays up: the shortest animation frame
+    # the sign can show (unverified default; measure it with the dashboard)
+    nohold_seconds: float = Field(0.25, ge=0.02, le=10)
+    # how long an animation with a repeat count keeps its last frame when it
+    # is shown on its own and the document sets no hold_last_ms
+    anim_hold_last_seconds: float = Field(10.0, ge=1, le=3600)
     # SMALL DOTS PICTURE pools, allocated at startup (0 = none; both 0 gives
     # exactly the allocation of earlier versions). Labels O..Z then a..u (33).
     icon_pool_size: int = Field(8, ge=0, le=33)  # 16x16 icon files

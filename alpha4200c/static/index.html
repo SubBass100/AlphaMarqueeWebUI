@@ -210,6 +210,15 @@
           <label>1 → 10 took <input id="timing-measured" type="number" min="4" max="540" step="0.1" placeholder="s"> s</label>
           <button type="button" id="btn-timing-save" class="small-btn">Save</button>
         </div>
+        <p class="muted small">
+          Animations use "no-hold" pages for short frames. To measure how fast the sign can flip them: press
+          <strong>Run fast-frame test</strong> and time <strong>1</strong> to <strong>41</strong>.
+        </p>
+        <div class="timing-row">
+          <button type="button" id="btn-nohold-test">Run fast-frame test</button>
+          <label>1 → 41 took <input id="nohold-measured" type="number" min="0.5" max="400" step="0.1" placeholder="s"> s</label>
+          <button type="button" id="btn-nohold-save" class="small-btn">Save</button>
+        </div>
         <p class="muted small" id="timing-now"></p>
         <h3>Your data</h3>
         <p class="muted small">
@@ -255,8 +264,66 @@
       <ul id="ie-list" class="list icon-list"></ul>
       <p class="muted small">Icons are uploaded to the sign only when they change (about 0.3 s each at 9600 baud).</p>
     </section>
-    <div class="stack" id="graphics-side"></div>
+    <div class="stack" id="graphics-side">
+      <section class="card" id="anims-card">
+        <div class="card-head"><h2>Animations <small>played by the sign</small></h2></div>
+        <ul id="anim-list" class="list icon-list anim-list"></ul>
+        <p class="muted small">Frames are uploaded once (about 3.4 s per full-width frame at 9600 baud) and the
+          sign plays them on its own. Add one to the playlist like any page, or press Show.</p>
+      </section>
+    </div>
   </div>
+
+  <section class="card" id="anim-card">
+    <div class="card-head"><h2>Animation builder <small>draw frames, then save</small></h2>
+      <span id="ab-editing" class="muted small"></span></div>
+    <div class="ab-row">
+      <label>Name <input id="ab-name" type="text" maxlength="60" placeholder="e.g. bouncing ball"></label>
+      <label>Area <select id="ab-area"><option value="full">Whole sign (200×16)</option>
+        <option value="custom">Part of the sign</option></select></label>
+      <label>W <input id="ab-w" type="number" min="1" max="200"></label>
+      <label>H <input id="ab-h" type="number" min="1" max="16"></label>
+      <label>X <input id="ab-x" type="number" min="0" max="199"></label>
+      <label>Y <input id="ab-y" type="number" min="0" max="15"></label>
+    </div>
+    <div class="ab-row">
+      <div id="ab-tools"></div>
+      <label class="check"><input id="ab-onion" type="checkbox" checked> Onion skin</label>
+    </div>
+    <div class="ab-canvas-wrap"><canvas id="ab-canvas" aria-label="Animation frame editor"></canvas></div>
+    <div class="ab-row">
+      <strong id="ab-frame-no" class="small"></strong>
+      <button type="button" id="ab-add" class="small-btn">+ Frame</button>
+      <button type="button" id="ab-dup" class="small-btn">Duplicate</button>
+      <button type="button" id="ab-remove" class="small-btn ghost">Remove</button>
+      <button type="button" id="ab-left" class="small-btn ghost" title="Move this frame earlier">◀ Move</button>
+      <button type="button" id="ab-right" class="small-btn ghost" title="Move this frame later">Move ▶</button>
+      <label>Delay <input id="ab-delay" type="number" min="10" max="600000" step="10"> ms</label>
+      <button type="button" id="ab-delay-all" class="small-btn ghost">Apply to all</button>
+    </div>
+    <div id="ab-strip" class="ab-strip" aria-label="Frames"></div>
+    <div class="ab-row">
+      <label>Play <select id="ab-loop"><option value="loop">over and over</option>
+        <option value="times">a number of times</option></select></label>
+      <span id="ab-times-row"><label><input id="ab-times" type="number" min="1" max="100"> times, then hold the last
+        frame for</label> <label><input id="ab-holdlast" type="number" min="1" max="3600" step="1"> s</label></span>
+    </div>
+    <h3>Text</h3>
+    <div id="ab-text"></div>
+    <div class="ab-row">
+      <button type="button" id="ab-text-over" class="small-btn ghost">+ Text over picture</button>
+      <button type="button" id="ab-text-area" class="small-btn ghost">+ Text beside picture</button>
+    </div>
+    <div class="ab-row">
+      <button type="button" id="ab-play">▶ Play in preview</button>
+      <button type="button" id="ab-save" class="primary">Save animation</button>
+      <button type="button" id="ab-show">Show on sign</button>
+      <button type="button" id="ab-playlist">+ Playlist</button>
+      <button type="button" id="ab-new" class="ghost">New</button>
+    </div>
+    <div id="ab-report" class="ab-report small" role="status" aria-live="polite"></div>
+    <div id="ab-io"></div>
+  </section>
 
   <details class="card" id="packets-details">
     <summary>Packet log</summary>

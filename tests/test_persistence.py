@@ -41,7 +41,7 @@ def test_draft_validation(tmp_path):
     with boot(tmp_path) as c:
         assert c.put("/api/draft", content=b"[1,2]").status_code == 422
         assert c.put("/api/draft", content=b"nope").status_code == 422
-        assert c.put("/api/draft", content=b"{" + b'"x":"' + b"a" * 300_000 + b'"}').status_code == 413
+        assert c.put("/api/draft", content=b"{" + b'"x":"' + b"a" * 2_200_000 + b'"}').status_code == 413
 
 
 def test_presets_and_sign_state_survive_restart(tmp_path):

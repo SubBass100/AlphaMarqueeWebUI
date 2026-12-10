@@ -124,6 +124,60 @@ export function withIcon(raster, rows, pos = "left") {
   return { h: H, cols };
 }
 
+// ---------------------------------------------------------------- animations
+const PIX_CHAR = { red: "R", green: "G", amber: "A" };
+
+/** Draw "over" text layers into frame rows (approximation of the Pi's bake). */
+export function bakeOver(doc, cat) {
+  const over = (doc.text || []).filter((t) => t.mode === "over");
+  if (!over.length) return doc.frames.map((f) => f.rows);
+  const layers = over.map((t) => ({ t, r: rasterize(t.text, { color: t.color, font: t.font }, cat) }));
+  return doc.frames.map((f) => {
+    const g = f.rows.map((r) => r.split(""));
+    for (const { t, r } of layers) {
+      const ox = t.x - (doc.x || 0), oy = t.y - (doc.y || 0);
+      r.cols.forEach((col, i) => col.bits.forEach((b, y) => {
+        const X = ox + i, Y = oy + y;
+        if (b && Y >= 0 && Y < g.length && X >= 0 && X < g[0].length) g[Y][X] = PIX_CHAR[col.color] || "A";
+      }));
+    }
+    return g.map((r) => r.join(""));
+  });
+}
+
+/** Preview line for an animation document (normalized alpha-anim shape). */
+export function animLine(doc, cat, { mode = "hold" } = {}) {
+  const frames = bakeOver(doc, cat);
+  const area = (doc.text || []).find((t) => t.mode === "area");
+  const x = doc.x || 0, y = doc.y || 0;
+  const rasters = frames.map((rows) => {
+    if (!area) { // full sign: exact position
+      const full = Array.from({ length: ROWS }, (_, Y) => {
+        const r = rows[Y - y];
+        return r ? (".".repeat(x) + r + ".".repeat(COLS)).slice(0, COLS) : ".".repeat(COLS);
+      });
+      return pictureRaster(full);
+    }
+    const H = ROWS, oy = Math.min(y, H - rows.length);
+    const padded = Array.from({ length: H }, (_, Y) => rows[Y - oy] || ".".repeat(rows[0].length));
+    const right = area.x >= x + doc.width;
+    return withIcon(rasterize(area.text, { color: area.color, font: area.font }, cat), padded, right ? "left" : "right");
+  });
+  const delays = doc.frames.map((f) => f.delay_ms || doc.default_delay_ms || 200);
+  return {
+    raster: rasters[0], mode, band: "middle",
+    anim: { rasters, delays, repeat: doc.repeat || 0, holdLast: doc.hold_last_ms || 10000 },
+  };
+}
+
+function animRaster(a, t) {
+  const cycle = a.delays.reduce((s, d) => s + d, 0) || 1;
+  if (a.repeat && t >= cycle * a.repeat) return a.rasters[a.rasters.length - 1];
+  let r = t % cycle, i = 0;
+  while (i < a.delays.length - 1 && r >= a.delays[i]) r -= a.delays[i++];
+  return a.rasters[i];
+}
+
 // ---------------------------------------------------------------- programs
 // state (server shape) -> [{ lines:[{raster, mode, band}] }]
 export function stateToProgram(state, cat, defaults = {}) {
@@ -147,7 +201,8 @@ export function stateToProgram(state, cat, defaults = {}) {
     const p = pages[i];
     const line = (pg) => {
       const band = pg.position === "top" ? "top" : pg.position === "bottom" ? "bottom" : "middle";
-      if (pg.anim && defaults.anim) return { ...defaults.anim(pg.anim), band };
+      const al = pg.anim && defaults.anim ? defaults.anim(pg.anim, pg.mode || "hold") : null;
+      if (al) return al;
       return {
         raster: withIcon(rasterize(pg.text, { color: pg.color || dc, font: pg.font || defaults.font }, cat),
           icon(pg.icon, pg.icon_size, band), pg.icon_pos),
@@ -177,6 +232,10 @@ const HOLD_MS = 2800;
 const SCROLLERS = new Set(["rotate", "scroll", "compressed_rotate"]);
 
 function lineDuration(line) {
+  if (line.anim) {
+    const cycle = line.anim.delays.reduce((s, d) => s + d, 0);
+    return line.anim.repeat ? cycle * line.anim.repeat + line.anim.holdLast : Math.max(cycle, 1500);
+  }
   const W = line.raster.cols.length;
   if (SCROLLERS.has(line.mode) || (line.mode === "hold" && W > COLS)) return (COLS + W) / SCROLL_PX_PER_MS;
   if (line.mode === "hold" || line.mode === "flash" || line.mode === "clock") return HOLD_MS + TRANSITION_MS;
@@ -244,7 +303,8 @@ export class LedMatrix {
   }
 
   _drawLine(line, t, now) {
-    const { raster, mode, band } = line;
+    const { mode, band } = line;
+    const raster = line.anim ? animRaster(line.anim, t) : line.raster;
     const W = raster.cols.length;
     const h = raster.h;
     const [by0, bh] = band === "top" ? [0, 8] : band === "bottom" ? [8, 8] : [0, 16];
@@ -253,7 +313,7 @@ export class LedMatrix {
     const p = Math.min(1, t / TRANSITION_MS); // transition progress
     let x0 = centerX, dy = 0, visible = true, mask = null;
 
-    const scroll = SCROLLERS.has(mode) || (mode === "hold" && W > COLS);
+    const scroll = SCROLLERS.has(mode) || (mode === "hold" && W > COLS && !line.anim);
     if (scroll) x0 = Math.round(COLS - t * SCROLL_PX_PER_MS);
     else switch (mode) {
       case "flash": visible = Math.floor(t / 450) % 2 === 0; break;

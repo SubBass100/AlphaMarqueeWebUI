@@ -56,6 +56,9 @@ Interactive docs are at `/docs`.
 | GET | `/api/icons/builtin` | built-in icons (16x16, 8x8, 7x7 pixel rows) |
 | GET/POST | `/api/icons` | list / create `{"name","rows":["..RR..", ...]}` (max 16x16) |
 | GET/PUT/DELETE | `/api/icons/{id}` | read / update / delete |
+| GET/POST | `/api/animations` | list (summaries) / create from an `alpha-anim` document with a `"name"` |
+| GET/PUT/DELETE | `/api/animations/{id}` | read (with a `sign` fit report) / update / delete |
+| GET | `/api/animations/{id}/export` | portable `alpha-anim` JSON |
 | POST | `/api/graphics/validate` | check an `alpha-anim` JSON document; returns errors (with frame/row/column), warnings, stats and a preview. Saves nothing |
 
 ```bash
@@ -98,6 +101,23 @@ Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
 `{rainbow}` `{mix}`, fonts `{5high}` `{7high}` `{10high}` `{full}`, plus
 `{flash}`…`{/flash}`, `{wide}`…`{/wide}`, `{speed:1-5}`, `{time}`. Write `{{`
 for a literal `{`.
+
+## Animations
+
+Turn them on first: set `sign.anim_pool_size` (for example 12) in
+`config.yaml` and restart. Each different frame is one picture file on the
+sign, uploaded once (about 3.4 s for a full 200x16 frame at 9600 baud); the
+sign then plays the animation by itself. Build one in the dashboard's
+**Animation builder** (frames, delays, onion skin, text over or beside the
+picture), then press Show, or add it to the playlist like any other page.
+
+```bash
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' -d '{"anim": "bouncing ball"}'
+```
+
+Frame delays are approximate: the sign is timed in pages, so each delay is
+made of "hold" pages and faster "no-hold" pages. Measure both under
+Sign > Sign timing for the best match.
 
 ## Graphics files (`alpha-anim` JSON)
 

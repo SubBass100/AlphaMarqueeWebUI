@@ -194,6 +194,44 @@ container). Byte-exact tests: `tests/test_pictures_protocol.py`.
   stats, preview}` and never saves. The dashboard's `importBox()`
   (`graphics.js`) uses it for file import and pasted JSON.
 
+### Animations (`graphics.anim_program`, `DisplayManager._anim_segments`)
+
+- Stored in the `graphics` table (kind `animation`, data = the normalized
+  `alpha-anim` document). `GET/POST /api/animations`, `GET/PUT/DELETE
+  /api/animations/{id}`, `GET /api/animations/{id}/export`. Shown with
+  `{"anim": id-or-name}` on `/api/display` (and MQTT `<base>/text` JSON) or
+  as a playlist page `{"anim": ...}`. Off until `sign.anim_pool_size` > 0.
+- Frames go into the anim picture pool (its own `PictureSlots`; keys are
+  namespaced `anim:` so they never mix with icons). Distinct frames are
+  uploaded once; identical frames share a file. With no "area" text and
+  200x16 frame files a frame is padded to the whole sign (exact x/y);
+  otherwise it keeps its width, is padded to 16 rows at its y, and the
+  sign's own text goes beside it.
+- The sign plays it from TEXT `A`: one hold-mode page per frame step,
+  each `[\x09] \x14 L [area text]`. A frame's delay becomes n hold pages
+  (`hold_seconds` each) + m no-hold pages (`\x09`, `nohold_seconds` each,
+  *unverified* default 0.25 s; the dashboard has a fast-frame test).
+  So timing is approximate and frames shorter than `nohold_seconds` play
+  slower (`anim_report` warns). The page's mode/special applies to the
+  first page (transition in).
+- `repeat` 0: one cycle, the sign loops it. `repeat` N shown alone: N cycles
+  then the last frame for `hold_last_ms` (default
+  `sign.anim_hold_last_seconds`), then a timer (`_arm_anim`/`_settle_anim`)
+  rewrites TEXT with only the last frame (hold replacing identical hold:
+  invisible). In a timed playlist: enough cycles to fill the page's
+  seconds (repeat 0), or N cycles then last-frame hold pages. Animation
+  pages are never seamless (STRING swaps can't carry pictures) and use the
+  sign-run sequence, falling back to Pi switching when all frames of the
+  playlist don't fit the pool at once.
+- `DisplayManager.anim_report(doc)` (in `/api/graphics/validate` as `sign`,
+  and in animation responses): fits, errors (pool off, too many frames,
+  frame size, TEXT size), warnings (too fast, timing off by >25%), upload
+  seconds, pages, cycle seconds.
+- Dashboard: `static/animbuilder.js` (builder, saved list, preview lines;
+  the builder state is in the draft as `animBuilder`), `preview.js`
+  `animLine()`/`bakeOver()` (approximate client-side bake for the preview).
+- Tests: `tests/test_animations.py` (byte-exact frames and pages).
+
 ### Zero-flicker live updates (`DisplayManager._render_live`)
 
 1. Write TEXT `A` **once**, as a "frame" that holds the position, mode, color
@@ -409,7 +447,7 @@ Everything lives in one SQLite file, `<data_dir>/alpha4200c.db` (path shown in
 |---|---|---|
 | Presets | `presets` table | on create/update/delete |
 | Sign state (redrawn at boot) | kv `last_state` | immediately; live updates throttled to `persist_interval`; flushed on shutdown |
-| Dashboard draft: editor fields, content builders, **rotation playlist + seconds**, alert fields, preset being edited | kv `ui_draft` (`GET/PUT /api/draft`, opaque JSON ≤ 256 KB) | UI autosaves 600 ms after any edit; `pagehide` flushes with `keepalive` fetch |
+| Dashboard draft: editor fields, content builders, **rotation playlist + seconds**, alert fields, preset being edited | kv `ui_draft` (`GET/PUT /api/draft`, opaque JSON ≤ 2 MB) | UI autosaves 600 ms after any edit; `pagehide` flushes with `keepalive` fetch |
 | Recent sent messages (20, de-duplicated; consecutive live updates collapse) | kv `recent` (`GET/DELETE /api/recent`, also in status) | on every `POST /api/display` |
 | Weather location + units | kv `weather_location` | on set |
 | Icons and animations | `graphics` table (kind, name, data JSON), in backups | on save |

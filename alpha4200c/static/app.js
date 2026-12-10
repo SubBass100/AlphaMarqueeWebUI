@@ -1,5 +1,6 @@
 import { LedMatrix, stateToProgram } from "./preview.js";
 import * as gfx from "./graphics.js";
+import * as ab from "./animbuilder.js";
 
 const $ = (id) => document.getElementById(id);
 const api = async (method, path, body) => {
@@ -12,8 +13,11 @@ const api = async (method, path, body) => {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const d = data.detail;
-    const msg = Array.isArray(d) ? d.map((e) => `${e.loc?.slice(1).join(".") || ""} ${e.msg}`).join("; ") : d;
-    throw new Error(msg || `${res.status} ${res.statusText}`);
+    const msg = Array.isArray(d) ? d.map((e) => `${e.loc?.slice(1).join(".") || ""} ${e.msg}`).join("; ")
+      : d && typeof d === "object" ? `${d.message}${d.errors?.length ? `: ${d.errors[0].message}` : ""}` : d;
+    const err = new Error(msg || `${res.status} ${res.statusText}`);
+    err.detail = d;
+    throw err;
   }
   return data;
 };
@@ -77,6 +81,22 @@ async function init() {
   await gfx.setupGraphics({
     api, toast, scheduleDraftSave: () => scheduleDraftSave(),
     onPick: () => onEdit(), onLibrary: () => { updateEditorPreview(); updateSignPreview(true); renderPlaylist(); },
+  });
+  await ab.setupAnimations({
+    api, toast, cat, scheduleDraftSave: () => scheduleDraftSave(),
+    showPreview: (program) => {
+      previewSource = "editor";
+      document.querySelector("input[name=pvsrc][value=editor]").checked = true;
+      matrix.setProgram(program);
+      $("led").scrollIntoView({ behavior: "smooth", block: "center" });
+    },
+    addPage: (page) => {
+      playlist.push(page);
+      renderPlaylist();
+      toast(`Added “${ab.animLabel(page.anim)}” to the playlist`);
+    },
+    send: (req, btn) => send(req, btn),
+    onLibrary: () => { updateSignPreview(true); renderPlaylist(); },
   });
 
   bind();
@@ -174,6 +194,7 @@ const defaults = () => ({
   font: lastStatus?.limits.default_font,
   rotationSeconds: lastStatus?.limits.rotation_default_seconds,
   icon: gfx.iconRows,
+  anim: ab.previewLine,
 });
 
 // Replace dynamic tokens with the Pi's current values (dates use the Pi's clock).
@@ -305,8 +326,9 @@ function bind() {
     if (playlist.length && !confirm("Remove every page from the playlist?")) return;
     playlist = []; editingPage = null; renderPlaylist();
   };
-  $("btn-pvplaylist").onclick = () => {
+  $("btn-pvplaylist").onclick = async () => {
     if (!playlist.length) return toast("The playlist is empty", true);
+    await ab.prefetch(playlist.map((p) => p.anim).filter(Boolean)); // all frames, not just the thumbnail
     document.querySelector("input[name=pvsrc][value=editor]").checked = true;
     previewSource = "editor";
     previewState({ kind: "text", pages: playlist });
@@ -354,6 +376,21 @@ function bind() {
     if (lastStatus) lastStatus.timing = t;
     renderPlaylist();
     toast(`Saved: ${t.hold_seconds}s per page`);
+  });
+  $("btn-nohold-test").onclick = (e) => withBusy(e.target, async () => {
+    // 41 no-hold pages: the sign shows each as briefly as it can
+    const pages = Array.from({ length: 41 }, (_, i) => ({ text: `{nohold}${i + 1}`, mode: "hold" }));
+    applyDisplay((await api("POST", "/api/display", { pages })).display);
+    toast("Fast-frame test on the sign: time from 1 to 41");
+  });
+  $("btn-nohold-save").onclick = (e) => withBusy(e.target, async () => {
+    const total = parseFloat($("nohold-measured").value);
+    if (!(total >= 0.8)) { toast("Enter the seconds from 1 to 41"); return; }
+    const t = await api("PUT", "/api/sign/timing", { nohold_seconds: Math.round((total / 40) * 100) / 100 });
+    $("nohold-measured").value = "";
+    renderTiming(t);
+    if (lastStatus) lastStatus.timing = t;
+    toast(`Saved: ${t.nohold_seconds}s per fast frame`);
   });
   $("btn-reinit").onclick = (e) => {
     if (!confirm("Re-send the memory allocation (E$)? This wipes the sign's files and redraws the current message.")) return;
@@ -425,7 +462,7 @@ function renderPlaylist() {
     const extra = p.position !== "middle" && !bottom ? ` · ${p.position}` : "";
     const icons = [p.icon, bottom?.icon].filter(Boolean).map(gfx.iconLabel);
     const iconTxt = icons.length ? `[${[...new Set(icons)].join(", ")}] ` : "";
-    li.querySelector(".meta").textContent = bottom
+    li.querySelector(".meta").textContent = p.anim ? `[animation: ${ab.animLabel(p.anim)}] · ${p.mode || "hold"}` : bottom
       ? `${iconTxt}${p.text || "(blank)"} / ${bottom.text || "(blank)"} · ${p.mode} · 2 lines`
       : `${iconTxt}${p.text || "(blank)"} · ${p.mode}${extra}`;
     const dur = li.querySelector(".dur input");
@@ -443,13 +480,18 @@ function renderPlaylist() {
     rep.parentElement.title = cont
       ? `"${p.mode.replace("_", " ")}" is a continuous effect, so it always repeats`
       : "Ticked: replay the transition for the whole time. Unticked: play it once, then hold the message.";
+    if (p.anim) rep.parentElement.classList.add("hidden"); // an animation's repeat is set in the builder
     rep.addEventListener("change", () => {
       p.repeat = rep.checked || undefined;
       if (bottom) bottom.repeat = p.repeat;
       renderPlaylist();
     });
     const [editBtn, up, rm] = li.querySelectorAll("button");
-    editBtn.onclick = () => editPlaylistPage(g.start);
+    editBtn.onclick = () => (p.anim ? ab.editAnimation(p.anim) : editPlaylistPage(g.start));
+    if (p.anim) {
+      editBtn.title = "Edit this animation in the animation builder";
+      if (!ab.findAnim(p.anim)) li.querySelector(".meta").textContent += " (deleted: shows nothing)";
+    }
     up.onclick = () => {
       if (!n) return;
       const prev = groups[n - 1];
@@ -483,6 +525,7 @@ function seamlessReason(groups) {
   const pages = playlist;
   if (!pages.some((p) => p.duration)) return "sign-timed"; // no seconds set: the sign rotates by itself
   const shapes = new Set(groups.map((g) => pages.slice(g.start, g.start + g.count).map((p) => p.position).join("+")));
+  if (pages.some((p) => p.anim)) return "a page is an animation";
   if (shapes.size > 1) return "pages mix 1-line and 2-line layouts";
   const modes = new Set(pages.map((p) => `${p.mode || "hold"}:${p.special || ""}`));
   if (modes.size > 1) return "pages use different transitions";
@@ -663,7 +706,7 @@ function rotationSummary(r) {
 function renderTiming(t) {
   if (!t) return;
   $("timing-now").textContent = `Current: the sign pauses about ${t.hold_seconds}s per page ` +
-    `(transitions take about ${t.transition_seconds}s).`;
+    `(transitions take about ${t.transition_seconds}s; fast animation frames about ${t.nohold_seconds}s).`;
 }
 
 function pill(el, text, cls) { el.textContent = text; el.className = `pill ${cls}`; }
@@ -901,6 +944,7 @@ function collectDraft() {
     datewx: { line1: v("dw-line1"), line2: v("dw-line2"), datefmt: v("dw-datefmt") },
     iconPicker: gfx.pickerDraft(),
     iconEditor: gfx.iconEditorDraft(),
+    animBuilder: ab.builderDraft(),
     editingPresetId: editingPreset?.id ?? null,
     editingPageIndex: editingPage ? playlist.indexOf(editingPage) : null,
     saved_at: Date.now(),
@@ -962,6 +1006,7 @@ function applyDraft(d) {
     if (Array.isArray(d.playlist)) playlist = d.playlist;
     gfx.applyPickerDraft(d.iconPicker);
     gfx.applyIconEditorDraft(d.iconEditor);
+    ab.applyBuilderDraft(d.animBuilder);
     editingPage = Number.isInteger(d.editingPageIndex) ? playlist[d.editingPageIndex] ?? null : null;
     set("pl-seconds", d.plSeconds);
     if (d.alert) {

@@ -28,7 +28,7 @@ from pydantic import TypeAdapter
 from . import protocol
 from .config import SignConfig
 from .dynamic import Resolver, has_tokens
-from .graphics import GraphicsLibrary, Picture, PictureSlots, PoolFull
+from .graphics import ANIM_NS, AnimProgram, GraphicsLibrary, Picture, PictureSlots, PoolFull, UnknownGraphic, anim_program
 from .models import (
     AlertRequest,
     ClearState,
@@ -115,7 +115,12 @@ class DisplayManager:
         self.graphics = graphics or GraphicsLibrary(store)
         # picture files on the sign: what is in each (upload only on change)
         self._icons = PictureSlots(sign.icon_labels)
-        self._visible_icons: set[str] = set()  # icon labels referenced by what is on screen
+        self._anims = PictureSlots(sign.anim_labels)
+        self._visible_icons: set[str] = set()  # picture labels referenced by what is on screen
+        # a lone animation with a repeat count: after it has played, show only its last frame
+        self._anim_state: TextState | None = None
+        self._anim_settled: TextState | None = None
+        self._anim_timer: threading.Timer | None = None
         self._lock = threading.RLock()
         self.state: DisplayState = ClearState()
         self.source = "startup"
@@ -139,17 +144,29 @@ class DisplayManager:
 
     # ------------------------------------------------------------ sign timing
     def timing(self) -> dict:
-        t = {"hold_seconds": self.cfg.hold_seconds, "transition_seconds": self.cfg.transition_seconds}
+        t = {
+            "hold_seconds": self.cfg.hold_seconds,
+            "transition_seconds": self.cfg.transition_seconds,
+            "nohold_seconds": self.cfg.nohold_seconds,
+        }
         saved = self.store.get(TIMING_KEY) if self.store is not None else None
         if isinstance(saved, dict):
             t.update({k: float(v) for k, v in saved.items() if k in t and v})
         return t
 
-    def set_timing(self, hold_seconds: float, transition_seconds: float | None = None) -> dict:
+    def set_timing(
+        self,
+        hold_seconds: float | None = None,
+        transition_seconds: float | None = None,
+        nohold_seconds: float | None = None,
+    ) -> dict:
         with self._lock:
-            new = {"hold_seconds": hold_seconds}
-            if transition_seconds is not None:
-                new["transition_seconds"] = transition_seconds
+            new = {
+                k: v
+                for k, v in (("hold_seconds", hold_seconds), ("transition_seconds", transition_seconds),
+                             ("nohold_seconds", nohold_seconds))
+                if v is not None
+            }
             if self.store is not None:
                 saved = self.store.get(TIMING_KEY)
                 self.store.set(TIMING_KEY, {**(saved if isinstance(saved, dict) else {}), **new})
@@ -246,6 +263,7 @@ class DisplayManager:
         self._ticker_stop.set()
         with self._lock:
             self._stop_rotation()
+            self._arm_anim(None)
             if self._alert:
                 self._alert.timer.cancel()
             if self._persist_timer:
@@ -257,6 +275,7 @@ class DisplayManager:
         self._strings_on_sign = {}
         self._text_on_sign = None
         self._icons.reset()  # E$ wipes the pictures too
+        self._anims.reset()
         self._visible_icons = set()
         return self.sign.allocate()
 
@@ -362,6 +381,8 @@ class DisplayManager:
 
     # ------------------------------------------------------------ state build
     def _text_state(self, req: DisplayRequest) -> TextState:
+        if req.anim:
+            return TextState(pages=[Page(anim=req.anim, mode=req.mode or "hold", special=req.special)])
         if req.pages:
             pages = [p.model_copy(update={"mode": p.mode or "hold"}) for p in req.pages]
             return TextState(pages=pages)
@@ -434,24 +455,178 @@ class DisplayManager:
         return (call if pos in ("left", "both") else "") + body + (call if pos in ("right", "both") else "")
 
     def _pictures(self, pages: list[Page]) -> dict[str, Picture]:
+        """Every picture the pages call: icons and animation frames."""
         out: dict[str, Picture] = {}
         for p in pages:
             pic = self._page_icon(p)
             if pic is not None:
                 out[pic.key] = pic
+            prog = self._anim_prog(p)
+            if prog is not None:
+                out.update(prog.distinct)
         return out
 
     def _plan_icons(self, pictures: dict[str, Picture]) -> tuple:
-        """(assign, uploads): labels for the pictures, uploading only new ones."""
-        return self._icons.plan(pictures, self._visible_icons)
+        """(assign, uploads): labels for the pictures, uploading only new ones.
+        Icons and animation frames come from separate pools (raises PoolFull)."""
+        anims = {k: p for k, p in pictures.items() if k.startswith(ANIM_NS)}
+        icons = {k: p for k, p in pictures.items() if k not in anims}
+        a1, u1 = self._icons.plan(icons, self._visible_icons)
+        a2, u2 = self._anims.plan(anims, self._visible_icons) if anims else ({}, [])
+        return {**a1, **a2}, u1 + u2
 
     def _upload(self, pics: tuple | None) -> list[Future]:
         if not pics:
             return []
         assign, uploads = pics
         futs = [self.sign.write_picture(lbl, list(pic.rows)) for lbl, pic in uploads]
-        self._icons.commit(assign, uploads)
+        for pool in (self._icons, self._anims):
+            pool.commit(
+                {k: v for k, v in assign.items() if v in pool.labels},
+                [(lbl, pic) for lbl, pic in uploads if lbl in pool.labels],
+            )
         return futs
+
+    # ------------------------------------------------------------ animations
+    def _anim_prog(self, p: Page, strict: bool = False) -> AnimProgram | None:
+        """The page's animation, ready for the sign (None: none, deleted, or turned off)."""
+        if not p.anim:
+            return None
+        try:
+            if not self.sign.anim_labels:
+                raise protocol.ProtocolError(
+                    "animations are turned off: set sign.anim_pool_size in config.yaml and restart"
+                )
+            doc = self.graphics.animation(p.anim)
+            return anim_program(
+                doc, self.cfg.anim_frame_width, self.cfg.anim_frame_height, self.cfg.anim_hold_last_seconds
+            )
+        except (UnknownGraphic, protocol.ProtocolError) as exc:
+            if strict:
+                raise protocol.ProtocolError(str(exc).strip("'\"")) from exc
+            return None
+
+    def frame_pages(self, delay: float) -> tuple[int, int]:
+        """(hold pages, no-hold pages) that last about `delay` seconds."""
+        t = self.timing()
+        hold, nohold = t["hold_seconds"], t["nohold_seconds"]
+        n_hold = int(delay // hold)
+        n_nohold = round((delay - n_hold * hold) / nohold)
+        if n_hold + n_nohold == 0:
+            n_nohold = 1
+        return n_hold, n_nohold
+
+    def _anim_page(self, prog: AnimProgram, i: int, labels, nohold: bool, mode="hold", special=None) -> str:
+        pic = prog.pictures[i]
+        lbl = labels[pic.key] if labels is not None else self.sign.anim_labels[0]
+        body = protocol.call_picture(lbl)
+        a = prog.area
+        if a is not None:
+            text = (
+                protocol.color_code(a["color"])
+                + protocol.font_code(a["font"])
+                + protocol.translate_tags(self.resolver.resolve(a["text"]))
+            )
+            body = body + text if a["side"] == "right" else text + body
+        if nohold:
+            body = protocol.NO_HOLD_SPEED + body
+        return protocol.text_segment(body, mode=mode, position="middle", special=special)
+
+    def _anim_segments(
+        self, p: Page, prog: AnimProgram, labels, seconds: float | None = None
+    ) -> tuple[list[str], float]:
+        """Hold-mode pages that play the animation (the sign runs it), and the
+        estimated seconds. A frame's delay becomes n hold pages + m no-hold pages.
+
+        seconds=None: one cycle (repeat 0, the sign loops it) or the repeats
+        then the last frame for hold_last. In a timed playlist: enough cycles to
+        fill the page's seconds, or the repeats then the last frame until then.
+        """
+        t = self.timing()
+        hold, nohold = t["hold_seconds"], t["nohold_seconds"]
+        last = len(prog.pictures) - 1
+        if self._anim_settled is not None and seconds is None and self._anim_settled.pages[0] is p:
+            return [self._anim_page(prog, last, labels, nohold=False)], hold
+        cycle: list[str] = []
+        cycle_s = 0.0
+        for i, delay in enumerate(prog.delays):
+            n_hold, n_nohold = self.frame_pages(delay)
+            cycle += [self._anim_page(prog, i, labels, nohold=False)] * n_hold
+            cycle += [self._anim_page(prog, i, labels, nohold=True)] * n_nohold
+            cycle_s += n_hold * hold + n_nohold * nohold
+        if prog.repeat == 0:
+            k = 1 if seconds is None else max(1, round(seconds / max(cycle_s, 0.01)))
+            segs, est = cycle * k, cycle_s * k
+        else:
+            segs, est = cycle * prog.repeat, cycle_s * prog.repeat
+            rest = (seconds - est) if seconds is not None else prog.hold_last
+            n = max(1 if seconds is None else 0, round(rest / hold))
+            segs += [self._anim_page(prog, last, labels, nohold=False)] * n
+            est += n * hold
+        mode = p.mode or "hold"
+        if mode != "hold" or p.special:  # the page's transition brings in the first frame
+            segs[0] = self._anim_page(prog, 0, labels, nohold=False, mode=mode, special=p.special)
+            est += t["transition_seconds"]
+        return segs, round(est, 1)
+
+    def _page_segments(self, p: Page, labels=None, seconds: float | None = None) -> list[str]:
+        prog = self._anim_prog(p)
+        if prog is None:
+            return [self._page_segment(p, labels)]
+        return self._anim_segments(p, prog, labels, seconds)[0]
+
+    def anim_report(self, doc: dict) -> dict:
+        """Will this normalized animation fit the sign, how long does the
+        upload take, and how close can the sign get to its timing?"""
+        errors: list[str] = []
+        warnings: list[str] = []
+        pool = len(self.sign.anim_labels)
+        t = self.timing()
+        out: dict = {"pool": pool, "frame_width": self.cfg.anim_frame_width,
+                     "frame_height": self.cfg.anim_frame_height, "nohold_seconds": t["nohold_seconds"],
+                     "hold_seconds": t["hold_seconds"]}
+        if not pool:
+            errors.append("animations are turned off: set sign.anim_pool_size (for example 12) in config.yaml "
+                          "and restart the service")
+            return {**out, "fits": False, "errors": errors, "warnings": warnings}
+        try:
+            prog = anim_program(doc, self.cfg.anim_frame_width, self.cfg.anim_frame_height,
+                                self.cfg.anim_hold_last_seconds)
+        except protocol.ProtocolError as e:
+            return {**out, "fits": False, "errors": [str(e)], "warnings": warnings}
+        distinct = prog.distinct
+        if len(distinct) > pool:
+            errors.append(f"{len(distinct)} different frames, but only {pool} animation picture files "
+                          "(sign.anim_pool_size). Remove or reuse frames, or raise anim_pool_size.")
+        h, w = prog.pictures[0].height, prog.pictures[0].width
+        sc = self.sign.serial_cfg
+        nbytes = protocol.picture_bytes(h, w, wakeup_nuls=sc.wakeup_nuls) * len(distinct)
+        pause = protocol.PICTURE_HEADER_PAUSE + sc.inter_packet_delay
+        upload = protocol.upload_seconds(nbytes, sc.baudrate, pauses=len(distinct) * pause)
+        segs, est = self._anim_segments(Page(), prog, None)
+        size = sum(len(s) for s in segs)
+        if size > self.cfg.text_file_size:
+            errors.append(f"the sign needs {size} bytes of TEXT to play it (text_file_size is "
+                          f"{self.cfg.text_file_size}): use longer delays, fewer frames, or raise text_file_size")
+        fast = [i for i, d in enumerate(prog.delays) if d < t["nohold_seconds"] * 0.75]
+        if fast:
+            warnings.append(
+                f"{len(fast)} frame(s) (first: frame {fast[0]}) are shorter than the sign can show "
+                f"(about {t['nohold_seconds']} s per frame); they will play slower"
+            )
+        cycle = sum(prog.delays)
+        planned = 0.0
+        for d in prog.delays:
+            a, b = self.frame_pages(d)
+            planned += a * t["hold_seconds"] + b * t["nohold_seconds"]
+        if cycle and abs(planned - cycle) / cycle > 0.25:
+            warnings.append(f"one cycle will take about {planned:.1f} s on the sign instead of {cycle:.1f} s")
+        return {
+            **out, "fits": not errors, "errors": errors, "warnings": warnings,
+            "distinct_frames": len(distinct), "picture": f"{w}x{h}", "bytes": nbytes,
+            "upload_seconds": round(upload, 1), "text_bytes": size, "cycle_seconds": round(planned, 2),
+            "pages": len(segs),
+        }
 
     def _check_icons(self, state: DisplayState) -> None:
         """422-style errors for icons the sign can't show."""
@@ -476,11 +651,25 @@ class DisplayManager:
                     f"icon {ref!r} is {pic.height} pixels high; a 2-line layout needs an 8x8 or 7x7 icon"
                 )
         for g in groups:
-            n = len(self._pictures(g))
+            n = len([k for k in self._pictures(g) if not k.startswith(ANIM_NS)])
             if n > len(self.sign.icon_labels):
                 raise protocol.ProtocolError(
                     f"{n} different icons on one screen, but only {len(self.sign.icon_labels)} icon files "
                     "(sign.icon_pool_size)"
+                )
+
+    def _check_anims(self, state: DisplayState) -> None:
+        if not isinstance(state, TextState):
+            return
+        for p in state.pages:
+            if not p.anim:
+                continue
+            prog = self._anim_prog(p, strict=True)
+            n = len(prog.distinct)
+            if n > len(self.sign.anim_labels):
+                raise protocol.ProtocolError(
+                    f"animation {p.anim!r} has {n} different frames, but only {len(self.sign.anim_labels)} "
+                    "animation picture files (sign.anim_pool_size)"
                 )
 
     # ------------------------------------------------------------ encoding
@@ -518,7 +707,7 @@ class DisplayManager:
 
     def _segments(self, state: DisplayState) -> list[str]:
         if isinstance(state, TextState):
-            return [self._page_segment(p) for p in state.pages]
+            return [seg for p in state.pages for seg in self._page_segments(p)]
         if isinstance(state, LiveState):
             return self._live_frame(state)
         return [protocol.text_segment(" ", mode="hold", position="middle")]
@@ -526,6 +715,7 @@ class DisplayManager:
     def _validate(self, state: DisplayState) -> None:
         """Raise ProtocolError before committing anything the sign can't take."""
         self._check_icons(state)
+        self._check_anims(state)
         segs = self._segments(state)
         size = sum(len(s) for s in segs)
         if size > self.cfg.text_file_size:
@@ -552,17 +742,49 @@ class DisplayManager:
             return self._render_rotation(state, force)
         if state is not self._rot_state:
             self._stop_rotation()
+        if not isinstance(state, TextState) and self._anim_state is not None:
+            self._arm_anim(None)
         if isinstance(state, LiveState):
             return self._render_live(state)
         if isinstance(state, TextState):
+            if state is not self._anim_state:
+                self._arm_anim(state)
             segs, pics = self._build(state.pages)
             return self._write_segments(segs, force, pics)
         return self._write_segments(self._segments(state), force)
 
     def _build(self, pages: list[Page]) -> tuple[list[str], tuple]:
-        """Segments for pages, with their icons placed in picture files."""
+        """Segments for pages, with their icons and frames placed in picture files."""
         pics = self._plan_icons(self._pictures(pages))
-        return [self._page_segment(p, pics[0]) for p in pages], pics
+        return [seg for p in pages for seg in self._page_segments(p, pics[0])], pics
+
+    def _arm_anim(self, state: TextState | None) -> None:
+        """A lone animation with a repeat count: once it has played (estimated),
+        rewrite TEXT with just its last frame, a hold page replacing an
+        identical hold page (invisible)."""
+        if self._anim_timer:
+            self._anim_timer.cancel()
+        self._anim_state, self._anim_settled, self._anim_timer = state, None, None
+        if state is None or len(state.pages) != 1:
+            return
+        p = state.pages[0]
+        prog = self._anim_prog(p)
+        if prog is None or prog.repeat == 0:
+            return
+        _, est = self._anim_segments(p, prog, None)
+        last_hold = self.timing()["hold_seconds"]
+        delay = max(1.0, est - min(prog.hold_last, est) + last_hold)
+        self._anim_timer = threading.Timer(delay, self._settle_anim, args=(state,))
+        self._anim_timer.daemon = True
+        self._anim_timer.start()
+
+    def _settle_anim(self, state: TextState) -> None:
+        with self._lock:
+            if state is not self._anim_state or self._alert or self.state is not state:
+                return
+            self._anim_settled = state
+            self._render(state, force=False)
+        self._notify()
 
     def _write_segments(self, segments: list[str], force: bool, pics: tuple | None = None) -> list[Future]:
         """Upload new pictures (if any), then write TEXT A."""
@@ -645,6 +867,12 @@ class DisplayManager:
         segments: list[str] = []
         est: list[float] = []
         for group, seconds in steps:
+            prog = self._anim_prog(group[0]) if len(group) == 1 else None
+            if prog is not None:
+                segs, secs = self._anim_segments(group[0], prog, labels, seconds)
+                segments += segs
+                est.append(secs)
+                continue
             main = [self._page_segment(p, labels) for p in group]
             animated = any((p.mode or "hold") not in SEAMLESS_MODES for p in group)
             if any(loops(p) for p in group):
@@ -679,6 +907,13 @@ class DisplayManager:
         """One Pi-timed screen (segments, pictures). A play-once page is
         followed by enough hold copies that the sign never loops back to the
         transition before the Pi switches pages."""
+        prog = self._anim_prog(group[0]) if len(group) == 1 else None
+        if prog is not None:
+            pics = self._plan_icons(self._pictures(group))
+            segs, _ = self._anim_segments(group[0], prog, pics[0], seconds)
+            if sum(len(s) for s in segs) > self.cfg.text_file_size:  # one pass is always enough
+                segs, _ = self._anim_segments(group[0], prog, pics[0])
+            return segs, pics
         main, pics = self._build(group)
         if any(loops(p) for p in group) or all((p.mode or "hold") in SEAMLESS_MODES for p in group):
             return main, pics
@@ -692,6 +927,12 @@ class DisplayManager:
         return segs, pics
 
     # ---- seamless (blank-free) rotation via STRING files
+    def _pool_labels_for(self, state: TextState) -> tuple[str, ...]:
+        """STRING pool labels, or () when a page can't be a STRING swap (animations)."""
+        if any(p.anim for p in state.pages):
+            return ()
+        return self.sign.pool_labels
+
     def _seamless_plan(self, state: TextState) -> _SeamlessPlan | None:
         """Plan a rotation that switches screens with STRING writes only.
 
@@ -703,7 +944,7 @@ class DisplayManager:
         transitions other than hold/flash, mix layouts, use non-style tags, or
         need more slots/characters than available.
         """
-        pool = self.sign.pool_labels
+        pool = self._pool_labels_for(state)
         if not pool:
             return None
         steps = self._steps(state)

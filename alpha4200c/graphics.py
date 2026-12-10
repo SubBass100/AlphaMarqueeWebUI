@@ -12,7 +12,7 @@ import hashlib
 import time
 from dataclasses import dataclass, field
 
-from . import protocol
+from . import graphics_format, protocol
 
 ICON_SIZES = (16, 8, 7)
 MAX_ICON = 16
@@ -21,6 +21,7 @@ MAX_ICON = 16
 @dataclass(frozen=True)
 class Picture:
     rows: tuple[str, ...]
+    ns: str = ""  # key namespace: "" icons, "anim:" animation frames (separate pools)
 
     @property
     def height(self) -> int:
@@ -34,13 +35,13 @@ class Picture:
     def key(self) -> str:
         """Content identity: same pixels -> same key (used by the upload cache)."""
         h = hashlib.sha1(f"{self.height}x{self.width}:{''.join(self.rows)}".encode()).hexdigest()
-        return h[:16]
+        return self.ns + h[:16]
 
     @classmethod
-    def of(cls, rows) -> Picture:
+    def of(cls, rows, ns: str = "") -> Picture:
         rows = tuple(rows)
         protocol.check_rows(list(rows))
-        return cls(rows)
+        return cls(rows, ns)
 
 
 # --------------------------------------------------------------- built-ins
@@ -445,9 +446,76 @@ class GraphicsLibrary:
         except (UnknownGraphic, protocol.ProtocolError):
             return None
 
+    def animation(self, ref) -> dict:
+        """A saved animation's normalized alpha-anim document. Raises UnknownGraphic."""
+        g = self.find("animation", ref)
+        if g is None:
+            raise UnknownGraphic(f"unknown animation {ref!r}")
+        return {**g["data"], "name": g["name"], "id": g["id"]}
+
     def icon_catalog(self) -> dict:
         saved = self.store.list_graphics("icon") if self.store is not None else []
         return {"builtin": builtin_catalog(), "saved": saved}
+
+
+# --------------------------------------------------------------- animations
+ANIM_NS = "anim:"
+
+
+@dataclass(frozen=True)
+class AnimProgram:
+    """An animation ready for the sign: one picture per frame (sized for the
+    anim picture files) plus timing and the optional "area" text layer."""
+
+    pictures: tuple[Picture, ...]
+    delays: tuple[float, ...]  # seconds per frame
+    area: dict | None
+    repeat: int  # 0 = loop forever
+    hold_last: float  # seconds the last frame stays after the repeats
+
+    @property
+    def distinct(self) -> dict[str, Picture]:
+        return {p.key: p for p in self.pictures}
+
+
+def anim_program(doc: dict, slot_w: int, slot_h: int, hold_last_default: float = 10.0) -> AnimProgram:
+    """Place a normalized document's frames into picture-file sized frames.
+
+    With no "area" text and full-sign picture files (200x16) each frame is
+    padded to the whole sign, so x/y are exact. Otherwise each frame is the
+    picture's own width, padded vertically to the line height at its y, and
+    the sign centres it (with the area text beside it).
+    """
+    w, h = doc["width"], doc["height"]
+    x, y = doc.get("x", 0), doc.get("y", 0)
+    area = graphics_format.area_text(doc)
+    sw, sh = graphics_format.SIGN_WIDTH, graphics_format.SIGN_HEIGHT
+    if area is None and slot_w >= sw and slot_h >= sh:
+        W, H, ox, oy = sw, sh, x, y
+    else:
+        H = min(slot_h, sh)
+        if w > slot_w or h > H:
+            raise protocol.ProtocolError(
+                f"animation is {w}x{h} but the animation picture files are {slot_w}x{slot_h} "
+                "(sign.anim_frame_width / anim_frame_height)"
+            )
+        W, ox, oy = w, 0, min(y, H - h)
+    pics = []
+    for rows in graphics_format.bake(doc):
+        grid = [["."] * W for _ in range(H)]
+        for r, row in enumerate(rows):
+            for c, ch in enumerate(row):
+                if 0 <= oy + r < H and 0 <= ox + c < W:
+                    grid[oy + r][ox + c] = ch
+        pics.append(Picture.of(["".join(g) for g in grid], ANIM_NS))
+    hold_last = doc.get("hold_last_ms")
+    return AnimProgram(
+        pictures=tuple(pics),
+        delays=tuple(f["delay_ms"] / 1000 for f in doc["frames"]),
+        area=area,
+        repeat=doc.get("repeat", 0),
+        hold_last=hold_last / 1000 if hold_last else hold_last_default,
+    )
 
 
 # --------------------------------------------------------------- slot cache
