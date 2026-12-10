@@ -122,11 +122,20 @@ Files allocated at startup (`sign.allocate_on_startup: true`):
 The sign silently ignores writes to labels that were not allocated. If text
 stops appearing after a sign power cycle, call `POST /api/reinit`.
 
-### Pictures: SMALL DOTS PICTURE files *(all unverified on this unit)*
+### Pictures: SMALL DOTS PICTURE files
 
 Codes are from the Alpha protocol spec as implemented by the `alphasign` and
 `alphasignpy` libraries (the spec PDF could not be fetched from the dev
 container). Byte-exact tests: `tests/test_pictures_protocol.py`.
+
+**Verified on the real 4200C** (`send_raw.py --icon-test`, label `O`): the
+memory entry, the write command with the 100 ms pause, the pixel codes and
+orientation (row 0 = top, column 0 = left), the `\x14` call, and a 16x16
+icon lining up well beside 5-high, 7-high, 10-high and full-height text.
+**Still unverified:** whether re-uploading a visible picture blanks the
+sign (so `picture_upload_blanks` stays `true`), lowercase labels `a`..`u`
+(run `--icon-test --label a`), an 8x8 picture in a 16x16 file, animations
+and the no-hold timing.
 
 | What | Bytes |
 |---|---|
