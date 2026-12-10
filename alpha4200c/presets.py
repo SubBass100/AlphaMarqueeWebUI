@@ -19,6 +19,15 @@ CREATE TABLE IF NOT EXISTS presets (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS graphics (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,          -- 'icon' | 'animation'
+    name        TEXT NOT NULL,
+    data        TEXT NOT NULL,          -- JSON (icon: {rows}; animation: alpha-anim document)
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS graphics_kind_name ON graphics(kind, name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -140,6 +149,77 @@ class Store:
 
     def clear_recent(self) -> None:
         self.set(self.RECENT_KEY, [])
+
+    # ---------------------------------------------------------------- graphics
+    @staticmethod
+    def _graphic(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "name": row["name"],
+            "data": json.loads(row["data"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_graphics(self, kind: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM graphics WHERE kind=? ORDER BY name COLLATE NOCASE", (kind,)).fetchall()
+        return [self._graphic(r) for r in rows]
+
+    def get_graphic(self, kind: str, gid: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM graphics WHERE kind=? AND id=?", (kind, gid)).fetchone()
+        return self._graphic(row) if row else None
+
+    def find_graphic(self, kind: str, ref) -> dict | None:
+        """By id (int or digits) or by name (case-insensitive)."""
+        if isinstance(ref, int) or (isinstance(ref, str) and ref.isdigit()):
+            g = self.get_graphic(kind, int(ref))
+            if g:
+                return g
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM graphics WHERE kind=? AND name=? COLLATE NOCASE", (kind, str(ref))
+            ).fetchone()
+        return self._graphic(row) if row else None
+
+    def create_graphic(self, kind: str, name: str, data: dict) -> dict:
+        now = time.time()
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "INSERT INTO graphics(kind, name, data, created_at, updated_at) VALUES(?,?,?,?,?)",
+                    (kind, name, json.dumps(data), now, now),
+                )
+                self._db.commit()
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateName(f"a {kind} named {name!r} already exists") from exc
+        return self.get_graphic(kind, cur.lastrowid)  # type: ignore[return-value]
+
+    def update_graphic(self, kind: str, gid: int, name: str, data: dict) -> dict | None:
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE graphics SET name=?, data=?, updated_at=? WHERE kind=? AND id=?",
+                    (name, json.dumps(data), time.time(), kind, gid),
+                )
+                self._db.commit()
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateName(f"a {kind} named {name!r} already exists") from exc
+        return self.get_graphic(kind, gid) if cur.rowcount else None
+
+    def delete_graphic(self, kind: str, gid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM graphics WHERE kind=? AND id=?", (kind, gid))
+            self._db.commit()
+        return cur.rowcount > 0
+
+    def upsert_graphic(self, kind: str, name: str, data: dict) -> dict:
+        existing = self.find_graphic(kind, name) if not name.isdigit() else None
+        if existing:
+            return self.update_graphic(kind, existing["id"], existing["name"], data)  # type: ignore[return-value]
+        return self.create_graphic(kind, name, data)
 
     # ---------------------------------------------------------------- kv
     def get(self, key: str):

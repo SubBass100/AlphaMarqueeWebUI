@@ -86,29 +86,75 @@ export function rasterize(text, { color, font }, cat) {
   return { h: H, cols };
 }
 
+// ---------------------------------------------------------------- pictures
+const PIX = { ".": null, R: "red", G: "green", A: "amber" };
+
+/** Picture rows ('.RGA') -> raster columns with a colour per pixel. */
+export function pictureRaster(rows) {
+  const h = rows.length, w = rows[0]?.length || 0;
+  const cols = [];
+  for (let x = 0; x < w; x++) {
+    const pix = [], bits = [];
+    for (let y = 0; y < h; y++) { const c = PIX[rows[y][x]] || null; pix.push(c); bits.push(!!c); }
+    cols.push({ bits, pix, color: "amber", flash: false });
+  }
+  return { h, cols };
+}
+
+/** Put an icon left/right/both sides of a text raster (vertically centred). */
+export function withIcon(raster, rows, pos = "left") {
+  if (!rows?.length) return raster;
+  const ic = pictureRaster(rows);
+  const H = Math.max(raster.h, ic.h);
+  const pad = (col, h) => {
+    const off = Math.floor((H - h) / 2);
+    const bits = new Array(H).fill(false);
+    const pix = col.pix ? new Array(H).fill(null) : null;
+    for (let y = 0; y < h; y++) { bits[off + y] = col.bits[y]; if (pix) pix[off + y] = col.pix[y]; }
+    return { ...col, bits, pix };
+  };
+  const text = raster.cols.map((c) => pad(c, raster.h));
+  const icon = ic.cols.map((c) => pad(c, ic.h));
+  const gap = text.length ? [{ bits: new Array(H).fill(false), color: "amber", flash: false }] : [];
+  const cols = [
+    ...(pos !== "right" ? [...icon, ...gap] : []),
+    ...text,
+    ...(pos !== "left" ? [...gap, ...icon] : []),
+  ];
+  return { h: H, cols };
+}
+
 // ---------------------------------------------------------------- programs
 // state (server shape) -> [{ lines:[{raster, mode, band}] }]
 export function stateToProgram(state, cat, defaults = {}) {
   if (!state || state.kind === "clear") return [{ lines: [] }];
   const dc = defaults.color || "amber";
+  const icon = (ref, size, band) => (ref && defaults.icon ? defaults.icon(ref, size, band) : null);
   if (state.kind === "live") {
-    const mk = (text, color, band) => ({
-      raster: rasterize(text, { color: color || dc, font: state.font }, cat),
+    const mk = (text, color, band, ref) => ({
+      raster: withIcon(rasterize(text, { color: color || dc, font: state.font }, cat),
+        icon(ref, state.icon_size, band), state.icon_pos),
       mode: state.mode, band,
     });
     if (state.layout === "double")
-      return [{ lines: [mk(state.lines[0], state.color, "top"), mk(state.lines[1] || "", state.color2 || state.color, "bottom")] }];
-    return [{ lines: [mk(state.lines[0], state.color, "middle")] }];
+      return [{ lines: [mk(state.lines[0], state.color, "top", state.icon),
+        mk(state.lines[1] || "", state.color2 || state.color, "bottom", state.icon2)] }];
+    return [{ lines: [mk(state.lines[0], state.color, "middle", state.icon)] }];
   }
   const screens = [];
   const pages = state.pages || [];
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
-    const line = (pg) => ({
-      raster: rasterize(pg.text, { color: pg.color || dc, font: pg.font || defaults.font }, cat),
-      mode: pg.mode || "hold",
-      band: pg.position === "top" ? "top" : pg.position === "bottom" ? "bottom" : "middle",
-    });
+    const line = (pg) => {
+      const band = pg.position === "top" ? "top" : pg.position === "bottom" ? "bottom" : "middle";
+      if (pg.anim && defaults.anim) return { ...defaults.anim(pg.anim), band };
+      return {
+        raster: withIcon(rasterize(pg.text, { color: pg.color || dc, font: pg.font || defaults.font }, cat),
+          icon(pg.icon, pg.icon_size, band), pg.icon_pos),
+        mode: pg.mode || "hold",
+        band,
+      };
+    };
     if (p.position === "top" && pages[i + 1]?.position === "bottom") {
       const secs = Math.max(p.duration || 0, pages[i + 1].duration || 0);
       screens.push({ lines: [line(p), line(pages[i + 1])], duration: secs || null });
@@ -241,7 +287,7 @@ export class LedMatrix {
         const Y = baseY + r + dy;
         if (Y < by0 || Y >= by0 + bh || Y >= ROWS) continue;
         if (mask && !mask(X, Y)) continue;
-        this.fb[Y * COLS + X] = this._resolve(col.color, X, now);
+        this.fb[Y * COLS + X] = this._resolve(col.pix ? col.pix[r] : col.color, X, now);
       }
     }
   }

@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from pydantic import TypeAdapter
@@ -28,6 +28,7 @@ from pydantic import TypeAdapter
 from . import protocol
 from .config import SignConfig
 from .dynamic import Resolver, has_tokens
+from .graphics import GraphicsLibrary, Picture, PictureSlots, PoolFull
 from .models import (
     AlertRequest,
     ClearState,
@@ -73,6 +74,7 @@ class _SeamlessPlan:
     key: tuple  # identifies the frame on the sign
     frame: list[str]  # TEXT segments, written once
     step_strings: list[dict[str, str]]  # per screen: slot label -> template text ("" = unused)
+    step_pictures: list[dict[str, Picture]] = field(default_factory=list)  # per screen: icon label -> picture
 
 
 @dataclass
@@ -88,6 +90,7 @@ class _Sequence:
     segments: list[str]
     est_seconds: list[float]  # estimated time on each screen
     started_at: float = 0.0
+    pics: tuple | None = None  # (assign, uploads) from PictureSlots.plan
 
 
 @dataclass
@@ -97,11 +100,22 @@ class Result:
 
 
 class DisplayManager:
-    def __init__(self, sign: AlphaSign, cfg: SignConfig, store=None, resolver: Resolver | None = None):
+    def __init__(
+        self,
+        sign: AlphaSign,
+        cfg: SignConfig,
+        store=None,
+        resolver: Resolver | None = None,
+        graphics: GraphicsLibrary | None = None,
+    ):
         self.sign = sign
         self.cfg = cfg
         self.store = store
         self.resolver = resolver or Resolver()
+        self.graphics = graphics or GraphicsLibrary(store)
+        # picture files on the sign: what is in each (upload only on change)
+        self._icons = PictureSlots(sign.icon_labels)
+        self._visible_icons: set[str] = set()  # icon labels referenced by what is on screen
         self._lock = threading.RLock()
         self.state: DisplayState = ClearState()
         self.source = "startup"
@@ -206,6 +220,19 @@ class DisplayManager:
         self._ticker = threading.Thread(target=run, name="dynamic-refresh", daemon=True)
         self._ticker.start()
 
+    def redraw(self) -> list[Future]:
+        """Re-render what is showing after a saved graphic changed (only changed
+        pictures are uploaded; the text is rewritten only if it differs)."""
+        with self._lock:
+            if self._rot_state is not None and not self._alert:
+                state = self._rot_state  # a rotation plans its pictures up front: restart it
+                self._stop_rotation()
+                futs = self._render(state)
+            else:
+                futs = self._render(self._alert.state if self._alert else self.state, force=False)
+        self._notify()
+        return futs
+
     def refresh_dynamic(self) -> list[Future]:
         """Send only what changed since the last render (no-op for static text)."""
         with self._lock:
@@ -229,6 +256,8 @@ class DisplayManager:
         self._frame_on_sign = None
         self._strings_on_sign = {}
         self._text_on_sign = None
+        self._icons.reset()  # E$ wipes the pictures too
+        self._visible_icons = set()
         return self.sign.allocate()
 
     # ------------------------------------------------------------ public ops
@@ -337,14 +366,18 @@ class DisplayManager:
             pages = [p.model_copy(update={"mode": p.mode or "hold"}) for p in req.pages]
             return TextState(pages=pages)
         style = dict(font=req.font, mode=req.mode or "hold", special=req.special)
+        ic = dict(icon_size=req.icon_size, icon_pos=req.icon_pos)
         if req.layout == "double" or (req.layout is None and req.text2 is not None):
             return TextState(
                 pages=[
-                    Page(text=req.text or "", color=req.color, position="top", **style),
-                    Page(text=req.text2 or "", color=req.color2 or req.color, position="bottom", **style),
+                    Page(text=req.text or "", color=req.color, position="top", icon=req.icon, **ic, **style),
+                    Page(text=req.text2 or "", color=req.color2 or req.color, position="bottom",
+                         icon=req.icon2, **ic, **style),
                 ]
             )
-        return TextState(pages=[Page(text=req.text or "", color=req.color, position="middle", **style)])
+        return TextState(
+            pages=[Page(text=req.text or "", color=req.color, position="middle", icon=req.icon, **ic, **style)]
+        )
 
     def _live_state(self, req: DisplayRequest) -> LiveState:
         prev = self.state if isinstance(self.state, LiveState) else None
@@ -373,39 +406,114 @@ class DisplayManager:
             font=req.font or (prev.font if prev else self.cfg.default_font),
             mode=mode,
             special=special,
+            # omitted -> keep the live frame's icon; "" removes it
+            icon=(req.icon if req.icon is not None else (prev.icon if prev else None)) or None,
+            icon2=(req.icon2 if req.icon2 is not None else (prev.icon2 if prev else None)) or None,
+            icon_size=req.icon_size or (prev.icon_size if prev else None),
+            icon_pos=req.icon_pos if "icon_pos" in req.model_fields_set or not prev else prev.icon_pos,
         )
 
+    # ------------------------------------------------------------ icons
+    def _icon(self, ref: str | None, size: int | None, position: str) -> Picture | None:
+        """Resolve an icon reference (None if absent, unknown, or icons are off)."""
+        if not ref or not self.sign.icon_labels:
+            return None
+        if size is None:
+            size = 8 if position in ("top", "bottom") else 16
+        return self.graphics.icon_or_none(ref, size)
+
+    def _page_icon(self, p: Page) -> Picture | None:
+        return self._icon(p.icon, p.icon_size, p.position)
+
+    def _with_icon(self, body: str, pic: Picture | None, pos: str, labels: dict[str, str] | None) -> str:
+        """icon call(s) + body. labels=None: placeholder label (size checks only)."""
+        if pic is None:
+            return body
+        lbl = labels[pic.key] if labels is not None else self.sign.icon_labels[0]
+        call = protocol.call_picture(lbl)
+        return (call if pos in ("left", "both") else "") + body + (call if pos in ("right", "both") else "")
+
+    def _pictures(self, pages: list[Page]) -> dict[str, Picture]:
+        out: dict[str, Picture] = {}
+        for p in pages:
+            pic = self._page_icon(p)
+            if pic is not None:
+                out[pic.key] = pic
+        return out
+
+    def _plan_icons(self, pictures: dict[str, Picture]) -> tuple:
+        """(assign, uploads): labels for the pictures, uploading only new ones."""
+        return self._icons.plan(pictures, self._visible_icons)
+
+    def _upload(self, pics: tuple | None) -> list[Future]:
+        if not pics:
+            return []
+        assign, uploads = pics
+        futs = [self.sign.write_picture(lbl, list(pic.rows)) for lbl, pic in uploads]
+        self._icons.commit(assign, uploads)
+        return futs
+
+    def _check_icons(self, state: DisplayState) -> None:
+        """422-style errors for icons the sign can't show."""
+        refs: list[tuple[str | None, int | None, str]] = []
+        if isinstance(state, TextState):
+            refs = [(p.icon, p.icon_size, p.position) for p in state.pages]
+            groups = [g for g, _ in self._steps(state)] if self._is_timed(state) else [state.pages]
+        elif isinstance(state, LiveState):
+            pos = ["middle"] if state.layout == "single" else ["top", "bottom"]
+            refs = list(zip([state.icon, state.icon2], [state.icon_size] * 2, pos))
+            groups = []
+        else:
+            return
+        for ref, size, position in refs:
+            if not ref:
+                continue
+            if not self.sign.icon_labels:
+                raise protocol.ProtocolError("icons are turned off (sign.icon_pool_size is 0)")
+            pic = self.graphics.icon(ref, size or (8 if position in ("top", "bottom") else 16))
+            if position in ("top", "bottom") and pic.height > 8:
+                raise protocol.ProtocolError(
+                    f"icon {ref!r} is {pic.height} pixels high; a 2-line layout needs an 8x8 or 7x7 icon"
+                )
+        for g in groups:
+            n = len(self._pictures(g))
+            if n > len(self.sign.icon_labels):
+                raise protocol.ProtocolError(
+                    f"{n} different icons on one screen, but only {len(self.sign.icon_labels)} icon files "
+                    "(sign.icon_pool_size)"
+                )
+
     # ------------------------------------------------------------ encoding
-    def _page_segment(self, p: Page) -> str:
+    def _page_segment(self, p: Page, labels: dict[str, str] | None = None) -> str:
+        """ESC pos mode + [icon] + colour + font + text [+ icon]."""
         body = (
             protocol.color_code(p.color or self.cfg.default_color)
             + protocol.font_code(p.font or self.cfg.default_font)
             + (protocol.translate_tags(self.resolver.resolve(p.text)) or " ")
         )
+        body = self._with_icon(body, self._page_icon(p), p.icon_pos, labels)
         return protocol.text_segment(body, mode=p.mode or "hold", position=p.position, special=p.special)
 
-    def _live_frame(self, s: LiveState) -> list[str]:
-        font = protocol.font_code(s.font)
+    def _live_icons(self, s: LiveState) -> list[Picture | None]:
         if s.layout == "single":
-            return [
-                protocol.text_segment(
-                    protocol.color_code(s.color) + font + protocol.call_string(STRING_LABELS[0]),
-                    mode=s.mode,
-                    position="middle",
-                    special=s.special,
-                )
-            ]
+            return [self._icon(s.icon, s.icon_size, "middle")]
+        return [self._icon(s.icon, s.icon_size, "top"), self._icon(s.icon2, s.icon_size, "bottom")]
+
+    def _live_frame(self, s: LiveState, labels: dict[str, str] | None = None) -> list[str]:
+        """[icon] + colour + font + call STRING [+ icon]: text updates stay zero-flicker."""
+        font = protocol.font_code(s.font)
+        lines = [(s.color, STRING_LABELS[0], "middle")] if s.layout == "single" else [
+            (s.color, STRING_LABELS[0], "top"),
+            (s.color2 or s.color, STRING_LABELS[1], "bottom"),
+        ]
         return [
             protocol.text_segment(
-                protocol.color_code(c) + font + protocol.call_string(lbl),
+                self._with_icon(protocol.color_code(c) + font + protocol.call_string(lbl), pic, s.icon_pos, labels),
                 mode=s.mode,
                 position=pos,
                 special=s.special,
             )
-            for c, lbl, pos in (
-                (s.color, STRING_LABELS[0], "top"),
-                (s.color2 or s.color, STRING_LABELS[1], "bottom"),
-            )
+            for (c, lbl, pos), pic in zip(lines, self._live_icons(s))
         ]
 
     def _segments(self, state: DisplayState) -> list[str]:
@@ -417,6 +525,7 @@ class DisplayManager:
 
     def _validate(self, state: DisplayState) -> None:
         """Raise ProtocolError before committing anything the sign can't take."""
+        self._check_icons(state)
         segs = self._segments(state)
         size = sum(len(s) for s in segs)
         if size > self.cfg.text_file_size:
@@ -445,14 +554,26 @@ class DisplayManager:
             self._stop_rotation()
         if isinstance(state, LiveState):
             return self._render_live(state)
+        if isinstance(state, TextState):
+            segs, pics = self._build(state.pages)
+            return self._write_segments(segs, force, pics)
         return self._write_segments(self._segments(state), force)
 
-    def _write_segments(self, segments: list[str], force: bool) -> list[Future]:
-        if not force and segments == self._text_on_sign:
+    def _build(self, pages: list[Page]) -> tuple[list[str], tuple]:
+        """Segments for pages, with their icons placed in picture files."""
+        pics = self._plan_icons(self._pictures(pages))
+        return [self._page_segment(p, pics[0]) for p in pages], pics
+
+    def _write_segments(self, segments: list[str], force: bool, pics: tuple | None = None) -> list[Future]:
+        """Upload new pictures (if any), then write TEXT A."""
+        if not force and segments == self._text_on_sign and not (pics and pics[1]):
             return []
+        futs = self._upload(pics)
         self._frame_on_sign = None
         self._text_on_sign = segments
-        return [self.sign.write_text(segments)]
+        self._visible_icons = set(pics[0].values()) if pics else set()
+        futs.append(self.sign.write_text(segments))
+        return futs
 
     # ------------------------------------------------------------ timed rotation
     @staticmethod
@@ -488,7 +609,8 @@ class DisplayManager:
             if self._rot_plan:
                 return self._seamless_step(idx)
             group, seconds = steps[idx]
-            return self._write_segments(self._screen_segments(group, seconds), force=False)
+            segs, pics = self._screen_segments(group, seconds)
+            return self._write_segments(segs, force=False, pics=pics)
         if self._rot_seq is not None:
             return self._write_sequence(state, force=True)
         self._rot_index %= len(steps)
@@ -512,12 +634,18 @@ class DisplayManager:
         steps = self._steps(state)
         if all(any(loops(p) for p in group) for group, _ in steps):
             return None  # every page wants the old repeating behaviour
+        try:  # every icon of the playlist must be on the sign at once
+            pics = self._plan_icons(self._pictures(state.pages))
+        except PoolFull:
+            log.info("playlist uses more icons than icon files; the Pi will switch pages")
+            return None
+        labels = pics[0]
         t = self.timing()
         hold, trans = t["hold_seconds"], t["transition_seconds"]
         segments: list[str] = []
         est: list[float] = []
         for group, seconds in steps:
-            main = [self._page_segment(p) for p in group]
+            main = [self._page_segment(p, labels) for p in group]
             animated = any((p.mode or "hold") not in SEAMLESS_MODES for p in group)
             if any(loops(p) for p in group):
                 cycle = hold + (trans if animated else 0)
@@ -526,14 +654,14 @@ class DisplayManager:
                 first = cycle
             else:
                 n = max(0, round((seconds - (trans if animated else 0)) / hold) - 1)
-                filler = [self._page_segment(self._filler(p)) for p in group]
+                filler = [self._page_segment(self._filler(p), labels) for p in group]
                 first, cycle = hold + (trans if animated else 0), hold
             segments += main + filler * n
             est.append(round(first + cycle * n, 1))
         if sum(len(s) for s in segments) > self.cfg.text_file_size:
             log.info("playlist too long for one TEXT file; the Pi will switch pages (brief blank)")
             return None
-        return _Sequence(segments, est)
+        return _Sequence(segments, est, pics=pics)
 
     def _write_sequence(self, state: TextState, force: bool) -> list[Future]:
         seq = self._sequence(state)
@@ -541,27 +669,27 @@ class DisplayManager:
             self._rot_seq = None
             self._rot_index = 0
             return self._show_step(self._steps(state))
-        if not force and seq.segments == self._text_on_sign:
+        if not force and seq.segments == self._text_on_sign and not (seq.pics and seq.pics[1]):
             return []
         seq.started_at = time.time()
         self._rot_seq = seq
-        return self._write_segments(seq.segments, force=True)
+        return self._write_segments(seq.segments, force=True, pics=seq.pics)
 
-    def _screen_segments(self, group: list[Page], seconds: float) -> list[str]:
-        """One Pi-timed screen. A play-once page is followed by enough hold
-        copies that the sign never loops back to the transition before the Pi
-        switches pages."""
-        main = [self._page_segment(p) for p in group]
+    def _screen_segments(self, group: list[Page], seconds: float) -> tuple[list[str], tuple]:
+        """One Pi-timed screen (segments, pictures). A play-once page is
+        followed by enough hold copies that the sign never loops back to the
+        transition before the Pi switches pages."""
+        main, pics = self._build(group)
         if any(loops(p) for p in group) or all((p.mode or "hold") in SEAMLESS_MODES for p in group):
-            return main
-        filler = [self._page_segment(self._filler(p)) for p in group]
+            return main, pics
+        filler = [self._page_segment(self._filler(p), pics[0]) for p in group]
         segs = list(main)
         n = int(seconds / max(self.timing()["hold_seconds"], 0.5)) + 2
         for _ in range(n):
             if sum(len(s) for s in segs + filler) > self.cfg.text_file_size:
                 break
             segs += filler
-        return segs
+        return segs, pics
 
     # ---- seamless (blank-free) rotation via STRING files
     def _seamless_plan(self, state: TextState) -> _SeamlessPlan | None:
@@ -587,6 +715,33 @@ class DisplayManager:
         if mode not in SEAMLESS_MODES:
             return None
         positions = shapes.pop()
+
+        # icons are part of the frame (a picture can't live in a STRING file):
+        # every screen must have the same icon layout on each line. Different
+        # pictures in the same place are swapped by re-uploading the picture
+        # file, which only happens if that doesn't blank the sign.
+        icon_pool = iter(self.sign.icon_labels)
+        icon_by_keys: dict[tuple, str] = {}
+        line_icons: list[tuple[list[Picture], str, str] | None] = []  # (pics per step, label, pos)
+        for li in range(len(positions)):
+            pics = [self._page_icon(group[li]) for group, _ in steps]
+            layouts = {
+                (group[li].icon_pos, pic.height, pic.width) if pic else None for pic, (group, _) in zip(pics, steps)
+            }
+            if len(layouts) != 1:
+                return None  # some screens have an icon here and others don't, or sizes differ
+            if pics[0] is None:
+                line_icons.append(None)
+                continue
+            keys = tuple(p.key for p in pics)  # type: ignore[union-attr]
+            if len(set(keys)) > 1 and self.cfg.picture_upload_blanks:
+                return None
+            if keys not in icon_by_keys:
+                try:
+                    icon_by_keys[keys] = next(icon_pool)
+                except StopIteration:
+                    return None
+            line_icons.append((pics, icon_by_keys[keys], steps[0][0][li].icon_pos))  # type: ignore[arg-type]
 
         # per line: each screen's style runs
         lines_runs: list[list[list[tuple]]] = []
@@ -625,6 +780,9 @@ class DisplayManager:
                 protocol.color_code(c) + protocol.font_code(f) + protocol.call_string(lbl)
                 for (c, f), lbl in zip(slots, lbls)
             )
+            if line_icons[li]:
+                pics, ilbl, ipos = line_icons[li]
+                body = self._with_icon(body, pics[0], ipos, {pics[0].key: ilbl})
             frame.append(protocol.text_segment(body or " ", mode=mode, position=positions[li], special=special))
 
         step_strings = []
@@ -640,8 +798,11 @@ class DisplayManager:
                     assign[lbls[k]] += text
                     k += 1
             step_strings.append(assign)
+        step_pictures = [
+            {li_icon[1]: li_icon[0][si] for li_icon in line_icons if li_icon} for si in range(len(steps))
+        ]
         key = ("rotation", tuple(frame))
-        return _SeamlessPlan(key, frame, step_strings)
+        return _SeamlessPlan(key, frame, step_strings, step_pictures)
 
     def _final_text(self, template: str) -> str:
         return protocol.sanitize(self.resolver.resolve(template)).replace("{{", "{")
@@ -651,9 +812,12 @@ class DisplayManager:
         assert plan is not None
         strings = {lbl: self._final_text(t)[: self.cfg.string_size] for lbl, t in plan.step_strings[idx].items()}
         changed = [(lbl, t) for lbl, t in strings.items() if self._strings_on_sign.get(lbl) != t]
-        futs: list[Future] = []
+        pictures = plan.step_pictures[idx] if plan.step_pictures else {}
+        pic_uploads = [(lbl, pic) for lbl, pic in pictures.items() if self._icons.on_sign.get(lbl) != pic.key]
+        futs: list[Future] = self._upload(({p.key: lbl for lbl, p in pictures.items()}, pic_uploads))
         if self._frame_on_sign != plan.key:
-            # first screen: fill the strings, then write the frame once (one blank at start)
+            # first screen: pictures and strings, then write the frame once (one blank at start)
+            self._visible_icons = set(pictures)
             for lbl, t in changed:
                 futs.append(self.sign.write_string(lbl, t))
                 self._strings_on_sign[lbl] = t
@@ -674,7 +838,8 @@ class DisplayManager:
         if self._rot_plan:
             futs = self._seamless_step(self._rot_index)
         else:
-            futs = self._write_segments(self._screen_segments(group, seconds), force=True)
+            segs, pics = self._screen_segments(group, seconds)
+            futs = self._write_segments(segs, force=True, pics=pics)
         if self._rot_timer:
             self._rot_timer.cancel()
         state = self._rot_state
@@ -734,17 +899,21 @@ class DisplayManager:
 
     def _render_live(self, s: LiveState) -> list[Future]:
         futs: list[Future] = []
-        frame_key = (s.layout, s.color, s.color2, s.font, s.mode, s.special)
-        rewrite_frame = frame_key != self._frame_on_sign
+        pics = self._plan_icons({p.key: p for p in self._live_icons(s) if p is not None})
+        frame = self._live_frame(s, pics[0])
+        frame_key = ("live", tuple(frame))  # layout, colours, font, mode and icon files
+        rewrite_frame = frame_key != self._frame_on_sign or bool(pics[1])
         for label, text in zip(STRING_LABELS, self._live_lines(s)):
             if rewrite_frame or self._strings_on_sign.get(label) != text:
                 futs.append(self.sign.write_string(label, text))
                 self._strings_on_sign[label] = text
         if rewrite_frame:
-            # Strings first so the frame's first paint already shows new text.
-            futs.append(self.sign.write_text(self._live_frame(s)))
+            # Strings and pictures first so the frame's first paint is complete.
+            futs += self._upload(pics)
+            futs.append(self.sign.write_text(frame))
             self._frame_on_sign = frame_key
             self._text_on_sign = None
+            self._visible_icons = set(pics[0].values())
         return futs
 
     # ------------------------------------------------------------ persistence

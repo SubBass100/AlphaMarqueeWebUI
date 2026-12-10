@@ -53,7 +53,38 @@ class _Styled(BaseModel):
         return self
 
 
-class Page(_Styled):
+IconPos = Literal["left", "right", "both"]
+IconSize = Literal[16, 8, 7]
+GraphicRef = Annotated[str | None, Field(max_length=64)]
+
+
+def _ref(v):
+    """Graphic references may be given as an id (int) or a name."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return str(v)
+    return v
+
+
+class _Iconed(BaseModel):
+    """Optional picture shown beside the text.
+
+    ``icon``: a saved icon's id or name, or a built-in icon name (sun, cloud,
+    rain, snow, tree, heart, arrow_left, arrow_right, coffee, bell, star,
+    warning). ``icon_size`` picks the built-in's size (16, 8 or 7; default 16
+    on a 1-line layout, 8 on a 2-line one); saved icons keep their own size.
+    """
+
+    icon: GraphicRef = None
+    icon_size: IconSize | None = None
+    icon_pos: IconPos = "left"
+
+    @field_validator("icon", mode="before")
+    @classmethod
+    def _v_icon(cls, v):
+        return _ref(v)
+
+
+class Page(_Styled, _Iconed):
     """One segment of a TEXT file (one 'page' of a rotation, or one line)."""
 
     text: str = Field("", max_length=2000)
@@ -68,9 +99,17 @@ class Page(_Styled):
         description="timed rotations: replay the transition for the whole duration (the sign's own loop) "
         "instead of playing it once and holding the message until the next page",
     )
+    anim: GraphicRef = Field(
+        None, description="show a saved animation (id or name) instead of text; see /api/animations"
+    )
+
+    @field_validator("anim", mode="before")
+    @classmethod
+    def _v_anim(cls, v):
+        return _ref(v)
 
 
-class DisplayRequest(_Styled):
+class DisplayRequest(_Styled, _Iconed):
     """Body of POST /api/display and of presets.
 
     - ``live: true`` -> zero-flicker STRING update. Omitted style fields inherit
@@ -85,6 +124,13 @@ class DisplayRequest(_Styled):
     layout: Layout | None = None
     live: bool = False
     pages: list[Page] | None = Field(None, max_length=32)
+    icon2: GraphicRef = Field(None, description="icon for the bottom line of a 2-line layout")
+    anim: GraphicRef = Field(None, description="show a saved animation (id or name)")
+
+    @field_validator("icon2", "anim", mode="before")
+    @classmethod
+    def _v_refs(cls, v):
+        return _ref(v)
 
     @field_validator("color2")
     @classmethod
@@ -95,12 +141,14 @@ class DisplayRequest(_Styled):
     def _v_content(self):
         if self.pages and self.live:
             raise ValueError("'pages' cannot be combined with 'live'")
-        if not self.pages and self.text is None and self.text2 is None:
-            raise ValueError("provide 'text' or 'pages'")
+        if self.anim and (self.pages or self.live):
+            raise ValueError("'anim' cannot be combined with 'pages' or 'live' (add it as a page instead)")
+        if not self.pages and self.text is None and self.text2 is None and not self.anim:
+            raise ValueError("provide 'text', 'pages' or 'anim'")
         return self
 
 
-class AlertRequest(_Styled):
+class AlertRequest(_Styled, _Iconed):
     text: str = Field(..., max_length=2000)
     text2: str | None = Field(None, max_length=2000)
     color2: str | None = None
@@ -124,6 +172,9 @@ class AlertRequest(_Styled):
             font=self.font,
             mode=self.mode,
             special=self.special,
+            icon=self.icon,
+            icon_size=self.icon_size,
+            icon_pos=self.icon_pos,
         )
 
 
@@ -142,6 +193,10 @@ class LiveState(BaseModel):
     font: str | None = None
     mode: str = "hold"
     special: str | None = None
+    icon: str | None = None
+    icon2: str | None = None
+    icon_size: IconSize | None = None
+    icon_pos: IconPos = "left"
 
 
 class ClearState(BaseModel):
@@ -166,3 +221,34 @@ class Preset(PresetIn):
     id: int
     created_at: float
     updated_at: float
+
+
+# ----------------------------------------------------------------- graphics
+def _graphic_name(v: str) -> str:
+    v = v.strip()
+    if not v:
+        raise ValueError("name must not be empty")
+    if v.isdigit():
+        raise ValueError("name must not be only digits (digits are used for ids)")
+    return v
+
+
+class IconIn(BaseModel):
+    """A saved icon: up to 16x16 pixels, one '.RGA' character per pixel."""
+
+    name: str = Field(..., min_length=1, max_length=64)
+    rows: list[str] = Field(..., min_length=1, max_length=16)
+
+    @field_validator("name")
+    @classmethod
+    def _v_name(cls, v):
+        return _graphic_name(v)
+
+    @field_validator("rows")
+    @classmethod
+    def _v_rows(cls, v):
+        h, w = protocol.check_rows(v)
+        if w > 16:
+            raise ValueError(f"icons are at most 16 pixels wide (got {w})")
+        return v
+

@@ -105,6 +105,18 @@
           <label class="field line2 hidden">Color 2 <select id="color2"></select></label>
           <label class="field">Font <select id="font"></select></label>
         </div>
+        <div class="row icon-row">
+          <label class="field">Icon <select id="icon"></select></label>
+          <label class="field">Icon size <select id="icon-size">
+            <option value="">auto</option><option value="16">16×16 (full height)</option>
+            <option value="8">8×8 (7-high text, 2 lines)</option><option value="7">7×7</option></select></label>
+          <label class="field">Place <select id="icon-pos">
+            <option value="left">Left of text</option><option value="right">Right of text</option>
+            <option value="both">Both sides</option></select></label>
+          <label class="field line2 hidden">On line <select id="icon-lines">
+            <option value="top">Top</option><option value="bottom">Bottom</option><option value="both">Both</option></select></label>
+          <canvas id="icon-thumb" class="icon-thumb hidden" aria-hidden="true"></canvas>
+        </div>
         <div class="row">
           <label class="field">Transition <select id="mode"></select></label>
           <label class="field hidden" id="special-wrap">Effect <select id="special"></select></label>
@@ -211,6 +223,39 @@
         </div>
       </section>
     </div>
+  </div>
+
+  <!-- ======================================================= graphics -->
+  <div class="grid graphics-grid">
+    <section class="card" id="icons-card">
+      <div class="card-head"><h2>Icons <small>pictures beside text</small></h2>
+        <div class="seg" role="radiogroup" aria-label="Icon size">
+          <label><input type="radio" name="ie-size" value="16" checked> 16×16</label>
+          <label><input type="radio" name="ie-size" value="8"> 8×8</label>
+          <label><input type="radio" name="ie-size" value="7"> 7×7</label>
+        </div>
+      </div>
+      <div id="ie-tools"></div>
+      <div class="ie-body">
+        <div class="ie-canvas-wrap"><canvas id="ie-canvas" aria-label="Icon pixels: click or drag to paint"></canvas></div>
+        <div class="ie-side">
+          <span class="muted small">On the sign</span>
+          <canvas id="ie-led" aria-label="Icon as LEDs"></canvas>
+          <label class="field">Start from built-in <select id="ie-builtin"></select></label>
+        </div>
+      </div>
+      <label class="field">Name <input id="ie-name" maxlength="64" placeholder="My icon"></label>
+      <div class="actions">
+        <button type="button" id="ie-save" class="primary">Save icon</button>
+        <button type="button" id="ie-new" class="ghost">New</button>
+        <span id="ie-editing" class="muted small"></span>
+      </div>
+      <div id="ie-io"></div>
+      <h3>My icons</h3>
+      <ul id="ie-list" class="list icon-list"></ul>
+      <p class="muted small">Icons are uploaded to the sign only when they change (about 0.3 s each at 9600 baud).</p>
+    </section>
+    <div class="stack" id="graphics-side"></div>
   </div>
 
   <details class="card" id="packets-details">

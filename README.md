@@ -53,6 +53,9 @@ Interactive docs are at `/docs`.
 | GET/PUT/DELETE | `/api/presets/{id}` | read / update / delete |
 | POST | `/api/presets/{id}/show` | display a preset |
 | GET | `/api/debug/packets` | recent packets (hex + decoded) |
+| GET | `/api/icons/builtin` | built-in icons (16x16, 8x8, 7x7 pixel rows) |
+| GET/POST | `/api/icons` | list / create `{"name","rows":["..RR..", ...]}` (max 16x16) |
+| GET/PUT/DELETE | `/api/icons/{id}` | read / update / delete |
 
 ```bash
 # Normal message with an animation
@@ -64,6 +67,10 @@ curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
   -d '{"text":"21.5C", "live":true, "color":"green"}'
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
   -d '{"text":"21.6C", "live":true}'
+
+# Icon beside the text (built-in or one of yours, by id or name)
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"text":"{days_until:12-25} days", "icon":"tree", "icon_pos":"both", "color":"green"}'
 
 # Two lines
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \

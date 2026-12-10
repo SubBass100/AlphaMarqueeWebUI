@@ -1,4 +1,5 @@
 import { LedMatrix, stateToProgram } from "./preview.js";
+import * as gfx from "./graphics.js";
 
 const $ = (id) => document.getElementById(id);
 const api = async (method, path, body) => {
@@ -72,8 +73,12 @@ async function init() {
     dynBox.append(b);
   }
   await setupBuilders();
-
   matrix = new LedMatrix($("led"), cat);
+  await gfx.setupGraphics({
+    api, toast, scheduleDraftSave: () => scheduleDraftSave(),
+    onPick: () => onEdit(), onLibrary: () => { updateEditorPreview(); updateSignPreview(true); renderPlaylist(); },
+  });
+
   bind();
   await loadDraft();
   await refreshStatus();
@@ -115,6 +120,7 @@ function formRequest(live = false) {
     r.color2 = $("color2").value || null;
   }
   if (r.mode === "special") r.special = $("special").value;
+  Object.assign(r, gfx.pickerFields(r.layout === "double"));
   return r;
 }
 
@@ -124,7 +130,8 @@ function loadRequest(req) {
     playlist = pages.map((p) => ({ ...p }));
     renderPlaylist();
     const p = pages[0];
-    req = { text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special, layout: "single" };
+    req = { text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special, layout: "single",
+            icon: p.icon, icon_size: p.icon_size, icon_pos: p.icon_pos };
   }
   setContentType("text");
   const lay = req.layout || (req.text2 != null ? "double" : "single");
@@ -136,6 +143,7 @@ function loadRequest(req) {
   $("font").value = req.font ?? "";
   $("mode").value = req.mode ?? "hold";
   if (req.special) $("special").value = req.special;
+  gfx.loadPicker(req);
   syncFormVisibility();
   updateEditorPreview();
   scheduleDraftSave();
@@ -148,21 +156,24 @@ function requestToState(req) {
     return {
       kind: "live", layout: req.layout, lines: [req.text || "", req.text2 || ""],
       color: req.color, color2: req.color2, font: req.font, mode: req.mode,
+      icon: req.icon, icon2: req.icon2, icon_size: req.icon_size, icon_pos: req.icon_pos || "left",
     };
   }
   const base = { font: req.font, mode: req.mode, special: req.special };
+  const ic = (ref) => (ref ? { icon: ref, icon_size: req.icon_size ?? null, icon_pos: req.icon_pos || "left" } : {});
   if (req.layout === "double")
     return { kind: "text", pages: [
-      { ...base, text: req.text, color: req.color, position: "top" },
-      { ...base, text: req.text2, color: req.color2 || req.color, position: "bottom" },
+      { ...base, text: req.text, color: req.color, position: "top", ...ic(req.icon) },
+      { ...base, text: req.text2, color: req.color2 || req.color, position: "bottom", ...ic(req.icon2) },
     ] };
-  return { kind: "text", pages: [{ ...base, text: req.text, color: req.color, position: "middle" }] };
+  return { kind: "text", pages: [{ ...base, text: req.text, color: req.color, position: "middle", ...ic(req.icon) }] };
 }
 
 const defaults = () => ({
   color: lastStatus?.limits.default_color,
   font: lastStatus?.limits.default_font,
   rotationSeconds: lastStatus?.limits.rotation_default_seconds,
+  icon: gfx.iconRows,
 });
 
 // Replace dynamic tokens with the Pi's current values (dates use the Pi's clock).
@@ -215,6 +226,7 @@ function syncFormVisibility() {
   const dbl = layout() === "double";
   document.querySelectorAll(".line2").forEach((el) => el.classList.toggle("hidden", !dbl));
   $("special-wrap").classList.toggle("hidden", $("mode").value !== "special");
+  gfx.syncPicker(dbl);
 }
 
 let liveTimer;
@@ -411,9 +423,11 @@ function renderPlaylist() {
       <button type="button" class="small-btn ghost" title="Remove" aria-label="Remove page ${n + 1}">✕</button>`;
     li.querySelector(".swatch").style.background = cssOf(p.color || defaults().color);
     const extra = p.position !== "middle" && !bottom ? ` · ${p.position}` : "";
+    const icons = [p.icon, bottom?.icon].filter(Boolean).map(gfx.iconLabel);
+    const iconTxt = icons.length ? `[${[...new Set(icons)].join(", ")}] ` : "";
     li.querySelector(".meta").textContent = bottom
-      ? `${p.text || "(blank)"} / ${bottom.text || "(blank)"} · ${p.mode} · 2 lines`
-      : `${p.text || "(blank)"} · ${p.mode}${extra}`;
+      ? `${iconTxt}${p.text || "(blank)"} / ${bottom.text || "(blank)"} · ${p.mode} · 2 lines`
+      : `${iconTxt}${p.text || "(blank)"} · ${p.mode}${extra}`;
     const dur = li.querySelector(".dur input");
     dur.value = p.duration ?? "";
     dur.addEventListener("change", () => {
@@ -475,6 +489,12 @@ function seamlessReason(groups) {
   const mode = (pages[0].mode || "hold");
   if (!["hold", "flash"].includes(mode)) return `pages use the "${mode.replace("_", " ")}" transition`;
   if (pages.some((p) => NON_STYLE_TAG.test((p.text || "").replace(/\{\{/g, "")))) return "a page uses {flash}, {wide}, {time} or similar tags";
+  // icons are part of the frame: same icon layout on every page (mirrors _seamless_plan)
+  const iconLayouts = new Set(groups.map((g) => pages.slice(g.start, g.start + g.count)
+    .map((p) => (p.icon ? `${p.icon_pos || "left"}:${(gfx.iconRows(p.icon, p.icon_size, p.position === "middle" ? "middle" : "top") || []).length}` : "-")).join("+")));
+  if (iconLayouts.size > 1) return "some pages have an icon and others don't (or in a different place or size)";
+  const iconSets = new Set(groups.map((g) => pages.slice(g.start, g.start + g.count).map((p) => `${p.icon || ""}:${p.icon_size || ""}`).join("+")));
+  if (iconSets.size > 1 && lastStatus?.limits.picture_upload_blanks !== false) return "pages show different icons";
   return "";
 }
 
@@ -525,8 +545,10 @@ function editPlaylistPage(i) {
   editingPage = p;
   loadRequest(b
     ? { layout: "double", text: p.text, text2: b.text, color: p.color, color2: b.color,
-        font: p.font, mode: p.mode, special: p.special }
-    : { layout: "single", text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special });
+        font: p.font, mode: p.mode, special: p.special,
+        icon: p.icon, icon2: b.icon, icon_size: p.icon_size ?? b.icon_size, icon_pos: p.icon_pos || b.icon_pos }
+    : { layout: "single", text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special,
+        icon: p.icon, icon_size: p.icon_size, icon_pos: p.icon_pos });
   renderPlaylist();
   $("compose").scrollIntoView({ behavior: "smooth", block: "start" });
   $("text1").focus({ preventScroll: true });
@@ -877,6 +899,8 @@ function collectDraft() {
     alert: { text: v("a-text"), seconds: v("a-seconds"), color: v("a-color"), mode: v("a-mode") },
     countdown: { name: v("cd-name"), date: v("cd-date"), style: v("cd-style"), yearly: $("cd-yearly").checked },
     datewx: { line1: v("dw-line1"), line2: v("dw-line2"), datefmt: v("dw-datefmt") },
+    iconPicker: gfx.pickerDraft(),
+    iconEditor: gfx.iconEditorDraft(),
     editingPresetId: editingPreset?.id ?? null,
     editingPageIndex: editingPage ? playlist.indexOf(editingPage) : null,
     saved_at: Date.now(),
@@ -936,6 +960,8 @@ function applyDraft(d) {
     if (d.datewx) { set("dw-line1", d.datewx.line1); set("dw-line2", d.datewx.line2); set("dw-datefmt", d.datewx.datefmt); }
     setContentType(["text", "countdown", "datewx"].includes(d.ctype) ? d.ctype : "text");
     if (Array.isArray(d.playlist)) playlist = d.playlist;
+    gfx.applyPickerDraft(d.iconPicker);
+    gfx.applyIconEditorDraft(d.iconEditor);
     editingPage = Number.isInteger(d.editingPageIndex) ? playlist[d.editingPageIndex] ?? null : null;
     set("pl-seconds", d.plSeconds);
     if (d.alert) {

@@ -145,6 +145,39 @@ container). Byte-exact tests: `tests/test_pictures_protocol.py`.
   the sign, and whether an 8x8 picture fits in a 16x16 file. Record the
   results here and set `sign.picture_upload_blanks` accordingly.
 
+### Icons beside text (`graphics.py`, `DisplayManager`)
+
+- References: `icon` / `icon2` (bottom line) on requests, `icon` on pages
+  and live states: a saved icon's id or name (SQLite `graphics` table, kind
+  `icon`, data `{"rows": [...]}`), else a built-in name (`sun`, `cloud`,
+  `rain`, `snow`, `tree`, `heart`, `arrow_left`, `arrow_right`, `coffee`,
+  `bell`, `star`, `warning`; `builtin:` prefix optional). `icon_size` 16/8/7
+  picks the built-in size (default 16 on one line, 8 on two lines);
+  `icon_pos` left/right/both. A 2-line page with a >8-high icon is a 422.
+  The state stores the reference; it is resolved at render time (a deleted
+  icon just disappears).
+- Frames: TEXT `ESC pos mode [\x14 L] colour font text [\x14 L]`; live
+  `[\x14 L] colour font \x10 1 [\x14 L]`, so live/dynamic text still only
+  sends `G1...` (`_render_live` frame key is the frame itself).
+- `PictureSlots` (one per pool) remembers which picture is in which file
+  (`on_sign`, keyed by a hash of the pixels). `plan()` reuses a file that
+  already holds the picture (no upload), else picks an empty or least
+  recently used file **not on screen** (`_visible_icons`). Pictures are
+  uploaded before the TEXT that calls them. `_allocate` resets the cache.
+- Seamless playlists: the icon is part of the frame, so every screen must
+  have the same icon layout (place and size) per line. Different pictures in
+  the same place are swapped by re-uploading the visible file, which is only
+  done when `sign.picture_upload_blanks` is false; otherwise the planner
+  returns None and the play-once sequence (all icons in their own files) or
+  Pi switching is used. The sequence needs every icon of the playlist in
+  the pool at once (`PoolFull` -> Pi switching).
+- Saving a changed icon calls `DisplayManager.redraw()` (uploads only what
+  changed; a rotation restarts).
+- Dashboard: `static/graphics.js` (library, picker, icon editor),
+  `static/pixeleditor.js` (shared canvas editor + LED renderer),
+  `preview.js` `withIcon()` draws icons in the simulator. Picker values and
+  the icon editor are part of the autosaved draft.
+
 ### Zero-flicker live updates (`DisplayManager._render_live`)
 
 1. Write TEXT `A` **once**, as a "frame" that holds the position, mode, color
@@ -363,6 +396,7 @@ Everything lives in one SQLite file, `<data_dir>/alpha4200c.db` (path shown in
 | Dashboard draft: editor fields, content builders, **rotation playlist + seconds**, alert fields, preset being edited | kv `ui_draft` (`GET/PUT /api/draft`, opaque JSON ≤ 256 KB) | UI autosaves 600 ms after any edit; `pagehide` flushes with `keepalive` fetch |
 | Recent sent messages (20, de-duplicated; consecutive live updates collapse) | kv `recent` (`GET/DELETE /api/recent`, also in status) | on every `POST /api/display` |
 | Weather location + units | kv `weather_location` | on set |
+| Icons and animations | `graphics` table (kind, name, data JSON), in backups | on save |
 
 Rules:
 - The **browser keeps no state of its own**. Any new UI state that the user

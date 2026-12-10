@@ -21,7 +21,8 @@ from . import __version__, protocol
 from .config import AppConfig, load_config
 from .display import DisplayManager, Result
 from .dynamic import TOKEN_NAMES, Resolver
-from .models import AlertRequest, DisplayRequest, Preset, PresetIn
+from .graphics import GraphicsLibrary
+from .models import AlertRequest, DisplayRequest, IconIn, Preset, PresetIn
 from .mqtt_bridge import MqttBridge
 from .presets import DuplicateName, Store
 from .sign import AlphaSign
@@ -61,6 +62,12 @@ class Services:
                 "default_color": self.cfg.sign.default_color,
                 "default_font": self.cfg.sign.default_font,
                 "rotation_default_seconds": self.cfg.sign.rotation_default_seconds,
+                "baudrate": self.cfg.serial.baudrate,
+                "icon_pool_size": len(self.sign.icon_labels),
+                "anim_pool_size": len(self.sign.anim_labels),
+                "anim_frame_width": self.cfg.sign.anim_frame_width,
+                "anim_frame_height": self.cfg.sign.anim_frame_height,
+                "picture_upload_blanks": self.cfg.sign.picture_upload_blanks,
             },
             "timing": self.manager.timing(),
         }
@@ -72,7 +79,8 @@ def build_services(cfg: AppConfig) -> Services:
     store = Store(Path(cfg.data_dir) / "alpha4200c.db") if cfg.data_dir != ":memory:" else Store(":memory:")
     weather = WeatherService(cfg.weather, store)
     resolver = Resolver(weather)
-    manager = DisplayManager(sign, cfg.sign, store, resolver)
+    graphics = GraphicsLibrary(store)
+    manager = DisplayManager(sign, cfg.sign, store, resolver, graphics)
     svc = Services(cfg, link, sign, store, manager, None, weather, resolver)  # type: ignore[arg-type]
     svc.mqtt = MqttBridge(cfg.mqtt, manager, store, svc.status)
     manager.add_listener(svc.mqtt.publish_status)
@@ -112,6 +120,8 @@ class BackupIn(BaseModel):
     recent: list[dict] | None = Field(None, max_length=100)
     weather_location: dict | None = None
     sign_timing: dict | None = None
+    icons: list[dict] | None = Field(None, max_length=1000)
+    animations: list[dict] | None = Field(None, max_length=1000)
 
 
 class TimingIn(BaseModel):
@@ -225,6 +235,8 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             "weather_location": ({**loc["location"], "units": loc["units"]} if loc["location"] else None),
             "last_state": svc.manager.snapshot()["base"],
             "sign_timing": svc.manager.timing(),
+            "icons": [{"name": g["name"], "data": g["data"]} for g in svc.store.list_graphics("icon")],
+            "animations": [{"name": g["name"], "data": g["data"]} for g in svc.store.list_graphics("animation")],
         }
         stamp = time.strftime("%Y%m%d-%H%M")
         return Response(
@@ -256,6 +268,19 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
                 latitude=float(wl["latitude"]), longitude=float(wl["longitude"]),
                 name=wl.get("name"), units=wl.get("units") if wl.get("units") in ("fahrenheit", "celsius") else None,
             )
+        restored_graphics = 0
+        for item in body.icons or []:
+            try:
+                ic = IconIn(name=item.get("name", ""), rows=(item.get("data") or {}).get("rows", []))
+            except Exception:
+                continue
+            svc.store.upsert_graphic("icon", ic.name, {"rows": ic.rows})
+            restored_graphics += 1
+        for item in body.animations or []:
+            name, data = str(item.get("name", "")).strip(), item.get("data")
+            if name and not name.isdigit() and isinstance(data, dict):
+                svc.store.upsert_graphic("animation", name, data)
+                restored_graphics += 1
         st = body.sign_timing
         if isinstance(st, dict):
             try:
@@ -264,7 +289,8 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             except Exception:
                 pass
         svc.mqtt.publish_status()
-        return {"ok": True, "presets": len(body.presets), "recent": len(recent), "draft": body.draft is not None}
+        return {"ok": True, "presets": len(body.presets), "recent": len(recent), "draft": body.draft is not None,
+                "graphics": restored_graphics}
 
     @app.post("/api/alert")
     async def alert(req: AlertRequest):
@@ -280,6 +306,49 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     @app.post("/api/clear")
     async def clear():
         return await _respond(svc.manager.clear(source="api"))
+
+    # ------------------------------------------------------------ icons
+    @app.get("/api/icons/builtin")
+    async def builtin_icons():
+        """Built-in icons with their 16x16, 8x8 and 7x7 pixel rows."""
+        return svc.manager.graphics.icon_catalog()["builtin"]
+
+    @app.get("/api/icons")
+    async def list_icons():
+        return svc.store.list_graphics("icon")
+
+    @app.post("/api/icons", status_code=201)
+    async def create_icon(body: IconIn):
+        try:
+            g = svc.store.create_graphic("icon", body.name, {"rows": body.rows})
+        except DuplicateName as exc:
+            raise HTTPException(409, str(exc)) from exc
+        svc.mqtt.publish_status()
+        return g
+
+    @app.get("/api/icons/{gid}")
+    async def get_icon(gid: int):
+        g = svc.store.get_graphic("icon", gid)
+        if not g:
+            raise HTTPException(404, "icon not found")
+        return g
+
+    @app.put("/api/icons/{gid}")
+    async def update_icon(gid: int, body: IconIn):
+        try:
+            g = svc.store.update_graphic("icon", gid, body.name, {"rows": body.rows})
+        except DuplicateName as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not g:
+            raise HTTPException(404, "icon not found")
+        # an icon on screen changed: redraw (only the changed picture is uploaded)
+        await _respond(Result(await run_in_threadpool(svc.manager.redraw)))
+        return g
+
+    @app.delete("/api/icons/{gid}", status_code=204)
+    async def delete_icon(gid: int):
+        if not svc.store.delete_graphic("icon", gid):
+            raise HTTPException(404, "icon not found")
 
     @app.get("/api/sign/timing")
     async def get_timing():

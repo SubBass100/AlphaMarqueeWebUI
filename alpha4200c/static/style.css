@@ -167,3 +167,18 @@ summary { cursor: pointer; font-weight: 600; }
 .tags.dyn .ct-label { margin-right: 4px; }
 .tags.dyn button { border-color: #2d4a6b; color: #9cc8ff; }
 .hint { background: #14233a; border: 1px solid #2d4a6b; color: #b9d7ff; border-radius: 7px; padding: 7px 10px; font-size: 12px; margin: 0 0 10px; }
+
+/* ---------------------------------------------------------------- graphics */
+.icon-row { align-items: flex-end; }
+.icon-thumb { margin: 0 0 12px; border-radius: 4px; flex: none; }
+.graphics-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 900px) { .graphics-grid { grid-template-columns: 1fr; } }
+.px-toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.px-toolbar .brush::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--sw); margin-right: 5px; vertical-align: -1px; border: 1px solid #555; }
+.px-toolbar .active { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ie-body { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
+.ie-canvas-wrap { flex: 1 1 260px; min-width: 200px; max-width: 340px; }
+.ie-canvas-wrap canvas, .ae-canvas-wrap canvas { display: block; cursor: crosshair; border-radius: 4px; }
+.ie-side { display: flex; flex-direction: column; gap: 6px; flex: 1 1 160px; }
+.icon-list li canvas { flex: none; border-radius: 3px; }
