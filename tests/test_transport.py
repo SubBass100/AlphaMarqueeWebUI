@@ -85,3 +85,40 @@ def test_config_env_override(monkeypatch, tmp_path):
     assert cfg.serial.port == "/dev/fromyaml"
     assert cfg.mqtt.host == "envhost" and cfg.mqtt.enabled is True
     assert cfg.web.port == 9000
+
+
+def test_big_packet_gets_a_long_enough_write_timeout(tmp_path, monkeypatch):
+    """A full-width picture (~3.3 KB, ~3.4 s at 9600 baud) used to hit the 3 s
+    write timeout, so the link dropped to mock and re-initialised the sign."""
+    import alpha4200c.transport as tr
+
+    class FakePort:
+        def __init__(self, **kw):
+            self.write_timeout = kw["write_timeout"]
+            self.baud = kw["baudrate"]
+            self.written = []
+
+        def write(self, data):
+            if len(data) * 10 / self.baud > self.write_timeout:
+                raise tr.serial.SerialTimeoutException("Write timeout")
+            self.written.append(data)
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+    dev = tmp_path / "ttyFAKE"
+    dev.write_text("")
+    monkeypatch.setattr(tr.serial, "Serial", FakePort)
+    link = SerialLink(SerialConfig(mode="auto", port=str(dev), inter_packet_delay=0))
+    link.start()
+    try:
+        big = b"I" + b"0" * 3400
+        assert link.submit(big).result(timeout=5) == "serial"
+        assert link.submit(b"small").result(timeout=5) == "serial"
+        assert link.status()["last_error"] is None
+        assert link.write_timeout_for(10) == 3.0  # small packets keep the configured timeout
+    finally:
+        link.stop()

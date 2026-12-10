@@ -215,6 +215,10 @@ class SerialLink:
             self._try_open()
         if self._port is not None:
             try:
+                # A full-width picture is ~3.3 KB, about 3.4 s on the wire at
+                # 9600 baud: give each write the time its size needs, plus margin,
+                # so a big packet is not mistaken for a dead port.
+                self._port.write_timeout = self.write_timeout_for(len(data))
                 self._port.write(data)
                 self._port.flush()
                 return "serial"
@@ -230,6 +234,11 @@ class SerialLink:
             raise ConnectionError(self._last_error or f"{self.cfg.port} unavailable")
         log.debug("MOCK -> %s", protocol.describe(data))
         return "mock"
+
+    def write_timeout_for(self, nbytes: int) -> float:
+        """Configured timeout, or 1.5x the packet's wire time + 1 s if longer."""
+        wire = nbytes * 10 / max(self.cfg.baudrate, 1)  # 8N1: 10 bits per byte
+        return max(self.cfg.write_timeout, wire * 1.5 + 1.0)
 
     def _record(self, job: _Job, target: str, error: str | None) -> None:
         with self._lock:

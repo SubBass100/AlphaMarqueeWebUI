@@ -391,6 +391,12 @@ as codes:
   open the port anywhere else, and never write to it outside this thread.
 - `DisplayManager` enqueues while holding its own `RLock`, so packet order on
   the wire matches the order of state changes.
+- Write timeout: each write gets `max(serial.write_timeout, 1.5 x wire time
+  + 1 s)` (`SerialLink.write_timeout_for`). A full-width picture is ~3.3 KB,
+  ~3.4 s at 9600 baud; with a flat 3 s timeout it timed out, the link
+  dropped to mock, reopened and re-initialised the sign (E$) in a loop:
+  the animation showed its first frame, blanked, and started over
+  (**seen on the real 4200C**).
 - Pacing: `serial.inter_packet_delay` (default 0.15 s) after every packet;
   `serial.allocate_delay` (default 1.5 s) after `E$`. The sign drops packets
   that arrive too fast.

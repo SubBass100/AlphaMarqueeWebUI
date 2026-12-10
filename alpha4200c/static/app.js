@@ -769,7 +769,8 @@ function renderStatus() {
   const s = lastStatus;
   const ser = s.serial;
   pill($("pill-serial"),
-    ser.connected ? `Serial ● ${ser.port}` : ser.mode === "mock" ? "Serial: mock" : `Serial: mock (${ser.port} absent)`,
+    ser.connected ? `Serial ● ${ser.port}` : ser.mode === "mock" ? "Serial: mock"
+      : `Serial: not connected (${ser.last_error || `${ser.port} absent`}), retrying`,
     ser.connected ? "ok" : ser.mode === "serial" ? "bad" : "warn");
   const m = s.mqtt;
   pill($("pill-mqtt"), !m.enabled ? "MQTT off" : m.connected ? `MQTT ● ${m.base_topic}` : "MQTT connecting…",
