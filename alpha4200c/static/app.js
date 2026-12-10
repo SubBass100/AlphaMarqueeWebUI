@@ -328,7 +328,10 @@ async function send(req, btn, quiet = false) {
     const r = await api("POST", "/api/display", req);
     applyDisplay(r.display);
     refreshStatus();
-    if (!quiet) toast(r.deferred ? "Saved. It will show when the alert ends." : `Sent (${r.packets} packet${r.packets === 1 ? "" : "s"} → ${r.target})`);
+    if (!quiet) toast(r.deferred ? "Saved. It will show when the alert ends."
+      : r.pending ? `Still uploading to the sign (${r.pending} packet${r.pending === 1 ? "" : "s"} to go). ` +
+        "Big animations take a while; it starts by itself when done."
+      : `Sent (${r.packets} packet${r.packets === 1 ? "" : "s"} → ${r.target})`);
   });
 }
 

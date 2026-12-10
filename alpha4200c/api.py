@@ -90,17 +90,27 @@ def build_services(cfg: AppConfig) -> Services:
     return svc
 
 
-async def _wait(futs: list[Future]) -> list[str]:
+async def _wait(futs: list[Future]) -> tuple[list[str], int]:
+    """(targets of the writes that finished, number still queued).
+
+    Writes keep going in the background: a big animation is tens of seconds
+    of picture uploads at 9600 baud, so after WRITE_TIMEOUT the request
+    answers with what is still pending instead of failing.
+    """
     if not futs:
-        return []
-    try:
-        return list(
-            await asyncio.wait_for(asyncio.gather(*(asyncio.wrap_future(f) for f in futs)), WRITE_TIMEOUT)
-        )
-    except asyncio.TimeoutError as exc:
-        raise HTTPException(504, "timed out waiting for serial write") from exc
-    except Exception as exc:
-        raise HTTPException(503, f"serial write failed: {exc}") from exc
+        return [], 0
+    wrapped = [asyncio.wrap_future(f) for f in futs]
+    done, pending = await asyncio.wait(wrapped, timeout=WRITE_TIMEOUT)
+    for f in pending:  # don't cancel the serial write, just stop waiting
+        f.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+    targets = []
+    for f in wrapped:
+        if f in done:
+            exc = f.exception()
+            if exc is not None:
+                raise HTTPException(503, f"serial write failed: {exc}") from exc
+            targets.append(f.result())
+    return targets, len(pending)
 
 
 class LocationIn(BaseModel):
@@ -185,11 +195,12 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
     async def _respond(result: Result) -> dict:
-        targets = await _wait(result.futures)
+        targets, pending = await _wait(result.futures)
         return {
             "ok": True,
             "deferred": result.deferred,
-            "packets": len(targets),
+            "packets": len(targets) + pending,
+            "pending": pending,  # still uploading (big animations); the sign shows it when done
             "target": svc.link.target if not targets else ("serial" if all(t == "serial" for t in targets) else "mock"),
             "display": svc.manager.snapshot(),
         }

@@ -397,6 +397,10 @@ as codes:
   dropped to mock, reopened and re-initialised the sign (E$) in a loop:
   the animation showed its first frame, blanked, and started over
   (**seen on the real 4200C**).
+- API handlers wait at most `api.WRITE_TIMEOUT` (20 s) for their writes,
+  then answer `ok` with `pending` = writes still queued (they keep going;
+  the dashboard says "still uploading"). A 10-frame full-width animation is
+  ~36 s of uploads; this used to be a 504 "timed out".
 - Pacing: `serial.inter_packet_delay` (default 0.15 s) after every packet;
   `serial.allocate_delay` (default 1.5 s) after `E$`. The sign drops packets
   that arrive too fast.

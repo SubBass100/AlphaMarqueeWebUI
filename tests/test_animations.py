@@ -216,3 +216,23 @@ def test_mqtt_text_json_with_animation(amanager, link, store):
     bridge = MqttBridge(MqttConfig(), amanager, store, lambda: {})
     bridge.handle("text", json.dumps({"anim": "blink"}).encode())
     assert payloads(link) == [F0, F1, "AA" + CYCLE]
+
+
+def test_long_upload_answers_pending_instead_of_timing_out(tmp_path, monkeypatch):
+    """A big animation is tens of seconds of uploads: the request must not fail."""
+    from fastapi.testclient import TestClient
+
+    import alpha4200c.api as api_mod
+    from alpha4200c.api import create_app
+
+    monkeypatch.setattr(api_mod, "WRITE_TIMEOUT", 0.05)
+    cfg = AppConfig(serial=SerialConfig(mode="mock", inter_packet_delay=0.3, allocate_delay=0),
+                    sign=SignConfig(anim_pool_size=4), data_dir=str(tmp_path))
+    with TestClient(create_app(cfg)) as c:
+        c.post("/api/animations", json={**BLINK, "name": "blink"})
+        r = c.post("/api/display", json={"anim": "blink"})
+        assert r.status_code == 200 and r.json()["pending"] >= 1
+        import time
+        time.sleep(1.5)
+        sent = [p["decoded"] for p in c.get("/api/debug/packets").json()]
+        assert any("AA" in d and "<14>X" in d for d in sent)  # the upload finished in the background
