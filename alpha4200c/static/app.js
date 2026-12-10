@@ -26,6 +26,12 @@ function toast(msg, err = false) {
   toastTimer = setTimeout(() => (t.className = "toast"), err ? 5000 : 2200);
 }
 
+// Dynamic tokens resolved on the Pi (see alpha4200c/dynamic.py)
+const DYN_RE = /\{(date|days_until|days_label|days_since|temp|high|low|unit|conditions|rain|forecast)(:[^{}]*)?\}/i;
+const SIGN_TAG_RE = /\{\{|\{[A-Za-z0-9_/]+(?::[A-Za-z0-9_]+)?\}/g;
+const hasDyn = (t) => !!t && DYN_RE.test(t.replace(/\{\{/g, ""));
+const stripSignTags = (t) => (t || "").replace(SIGN_TAG_RE, (m) => (m === "{{" ? "{" : ""));
+
 let cat, matrix, lastStatus = null, playlist = [], editingPreset = null;
 let previewSource = "editor", lastSignJson = "", lastEditorFrame = "";
 
@@ -53,6 +59,19 @@ async function init() {
     b.onclick = () => insertTag(tag);
     tagBox.append(b);
   }
+
+  const dynBox = $("dyntags");
+  for (const tag of ["{date}", "{days_until:12-25}", "{days_label:12-25}", "{temp}", "{high}", "{low}",
+                     "{conditions}", "{forecast}"]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = tag;
+    b.title = "Filled in by the Pi and kept up to date";
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.onclick = () => insertTag(tag);
+    dynBox.append(b);
+  }
+  await setupBuilders();
 
   matrix = new LedMatrix($("led"), cat);
   bind();
@@ -106,6 +125,7 @@ function loadRequest(req) {
     const p = pages[0];
     req = { text: p.text, color: p.color, font: p.font, mode: p.mode, special: p.special, layout: "single" };
   }
+  setContentType("text");
   const lay = req.layout || (req.text2 != null ? "double" : "single");
   document.querySelector(`input[name=layout][value=${lay}]`).checked = true;
   $("text1").value = req.text ?? "";
@@ -123,9 +143,8 @@ function loadRequest(req) {
 function requestToState(req) {
   if (req.pages) return { kind: "text", pages: req.pages };
   if (req.live) {
-    const strip = (s) => (s || "").replace(/\{\{|\{[A-Za-z0-9_/]+(?::[A-Za-z0-9_]+)?\}/g, (m) => (m === "{{" ? "{" : ""));
     return {
-      kind: "live", layout: req.layout, lines: [strip(req.text), strip(req.text2)],
+      kind: "live", layout: req.layout, lines: [req.text || "", req.text2 || ""],
       color: req.color, color2: req.color2, font: req.font, mode: req.mode,
     };
   }
@@ -140,28 +159,50 @@ function requestToState(req) {
 
 const defaults = () => ({ color: lastStatus?.limits.default_color, font: lastStatus?.limits.default_font });
 
+// Replace dynamic tokens with the Pi's current values (dates use the Pi's clock).
+let pvSeq = 0;
+async function resolvedState(state) {
+  const texts = state.kind === "text" ? state.pages.map((p) => p.text) : state.kind === "live" ? state.lines : [];
+  let out = texts;
+  if (texts.some(hasDyn)) {
+    try { out = (await api("POST", "/api/resolve", { texts })).texts; } catch { /* show raw */ }
+  }
+  if (state.kind === "text") return { ...state, pages: state.pages.map((p, i) => ({ ...p, text: out[i] })) };
+  if (state.kind === "live") return { ...state, lines: out.map(stripSignTags) };
+  return state;
+}
+
+async function previewState(state, opts = {}) {
+  const seq = ++pvSeq;
+  const shown = await resolvedState(state);
+  if (seq !== pvSeq) return; // a newer preview superseded this one
+  matrix.setProgram(stateToProgram(shown, cat, defaults()), opts);
+}
+
 function updateEditorPreview() {
-  if (previewSource !== "editor") return;
   const req = formRequest($("autolive").checked);
+  $("dyn-hint").classList.toggle("hidden", !(hasDyn(req.text) || (req.layout === "double" && hasDyn(req.text2))));
+  if (previewSource !== "editor") return;
   const state = requestToState(req);
   // Same frame + only text changed -> keep animation clock (like a STRING update).
   const frame = JSON.stringify({ ...state, lines: undefined, pages: state.pages?.map((p) => ({ ...p, text: undefined })) });
-  matrix.setProgram(stateToProgram(state, cat, defaults()), { keepTime: frame === lastEditorFrame });
+  previewState(state, { keepTime: frame === lastEditorFrame });
   lastEditorFrame = frame;
   $("pv-caption").textContent = "Editor preview (approximate). Fonts and effects differ slightly on the real sign.";
 }
 
 function updateSignPreview(force = false) {
   if (previewSource !== "sign" || !lastStatus) return;
-  const showing = lastStatus.display.showing;
+  const showing = lastStatus.display.rendered || lastStatus.display.showing;
   const json = JSON.stringify(showing);
   if (!force && json === lastSignJson) return;
   const sameFrame = lastSignJson && showing.kind === "live" &&
     JSON.stringify({ ...JSON.parse(lastSignJson), lines: 0 }) === JSON.stringify({ ...showing, lines: 0 });
   lastSignJson = json;
+  ++pvSeq; // cancel any pending editor preview
   matrix.setProgram(stateToProgram(showing, cat, defaults()), { keepTime: sameFrame });
   const d = lastStatus.display;
-  $("pv-caption").textContent = `On sign: ${d.alert ? "ALERT" : showing.kind} · source ${d.alert ? d.alert.source : d.source}`;
+  $("pv-caption").textContent = `On sign: ${d.alert ? "ALERT" : showing.kind}${d.dynamic ? " · dynamic (auto-updating)" : ""} · source ${d.alert ? d.alert.source : d.source}`;
 }
 
 function syncFormVisibility() {
@@ -230,7 +271,7 @@ function bind() {
     if (!playlist.length) return toast("The playlist is empty", true);
     document.querySelector("input[name=pvsrc][value=editor]").checked = true;
     previewSource = "editor";
-    matrix.setProgram(stateToProgram({ kind: "text", pages: playlist }, cat, defaults()));
+    previewState({ kind: "text", pages: playlist });
     lastEditorFrame = "";
     $("pv-caption").textContent = "Playlist preview. Edit the message to go back to the editor preview.";
   };
@@ -323,6 +364,9 @@ function renderPlaylist() {
 }
 
 function summarize(req) {
+  if (!req.pages && (hasDyn(req.text) || hasDyn(req.text2))) {
+    return `⟳ ${req.live ? "live · " : ""}${req.text ?? ""}${req.text2 ? " / " + req.text2 : ""}`;
+  }
   if (req.pages) return `${req.pages.length}-page rotation: ${req.pages.map((p) => p.text).join(" | ")}`;
   return `${req.live ? "live · " : ""}${req.text ?? ""}${req.text2 ? " / " + req.text2 : ""} · ${req.mode || "hold"}`;
 }
@@ -400,6 +444,7 @@ function renderStatus() {
     ser.last_error && ["Serial error", ser.last_error],
     ["MQTT", m.enabled ? `${m.host}:${m.port} · ${m.messages_received} msgs` : "disabled"],
     m.last_error && ["MQTT error", m.last_error],
+    ["Weather", weatherSummary(s.weather)],
     ["Limits", `text ${s.limits.text_file_size} B · string ${s.limits.string_size} chars`],
   ].filter(Boolean);
   const dl = $("status-dl");
@@ -410,6 +455,7 @@ function renderStatus() {
     dl.append(dt, dd);
   }
   renderPresets(s.presets);
+  renderWeather(s.weather);
   updateSignPreview();
 }
 
@@ -440,6 +486,150 @@ async function refreshPackets() {
   }
 }
 $("packets-details").addEventListener("toggle", (e) => e.target.open && refreshPackets());
+
+
+// ------------------------------------------------------------------ content builders
+const EVENTS = [
+  ["Christmas", "12-25"], ["New Year", "01-01"], ["Valentine's Day", "02-14"],
+  ["St. Patrick's Day", "03-17"], ["Independence Day", "07-04"], ["Halloween", "10-31"],
+];
+const DW_ITEMS = [
+  ["date", "Date"], ["forecast", "Today's forecast"], ["now", "Current temperature"],
+  ["hilo", "High / low"], ["conditions", "Conditions only"], ["datetemp", "Date + temperature"], ["none", "(nothing)"],
+];
+const DATE_FMTS = ["%a %b %-d", "%A, %B %-d", "%a %m/%d", "%m/%d/%Y", "%b %-d, %Y", "%A"];
+
+const contentType = () => document.querySelector("input[name=ctype]:checked").value;
+function setContentType(v) {
+  document.querySelector(`input[name=ctype][value=${v}]`).checked = true;
+  $("panel-countdown").classList.toggle("hidden", v !== "countdown");
+  $("panel-datewx").classList.toggle("hidden", v !== "datewx");
+}
+
+function nextOccurrence(mmdd) {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const [m, d] = mmdd.split("-").map(Number);
+  let y = now.getFullYear();
+  if (new Date(y, m - 1, d) < today) y++;
+  return `${y}-${mmdd}`;
+}
+
+function setLayout(v) {
+  document.querySelector(`input[name=layout][value=${v}]`).checked = true;
+}
+
+function buildCountdown() {
+  const date = $("cd-date").value;
+  if (!date) return;
+  const name = $("cd-name").value.trim() || "the big day";
+  const arg = $("cd-yearly").checked ? date.slice(5) : date;
+  const n = `{days_until:${arg}}`, label = `{days_label:${arg}}`;
+  $("text1").value = {
+    until: `${n} ${label} until ${name}`,
+    to: `${n} ${label} to ${name}`,
+    in: `${name} in ${n} ${label}`,
+    number: n,
+  }[$("cd-style").value];
+  setLayout("single");
+  onEdit();
+}
+
+function buildDateWx() {
+  const fmt = $("dw-datefmt").value;
+  const item = (k) => ({
+    date: `{date:${fmt}}`, forecast: "{forecast}", now: "Now {temp}{unit}", hilo: "Hi {high} Lo {low}",
+    conditions: "{conditions}", datetemp: `{date:${fmt}} {temp}{unit}`, none: "",
+  })[k];
+  const l1 = item($("dw-line1").value), l2 = item($("dw-line2").value);
+  if (l1 && l2) {
+    setLayout("double");
+    $("text1").value = l1;
+    $("text2").value = l2;
+  } else {
+    setLayout("single");
+    $("text1").value = l1 || l2;
+  }
+  onEdit();
+}
+
+async function setupBuilders() {
+  // countdown
+  const quick = $("cd-quick");
+  for (const [name, mmdd] of EVENTS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.onclick = () => {
+      $("cd-name").value = name;
+      $("cd-date").value = nextOccurrence(mmdd);
+      $("cd-yearly").checked = true;
+      buildCountdown();
+    };
+    quick.append(b);
+  }
+  $("cd-date").value = nextOccurrence("12-25");
+  for (const id of ["cd-name", "cd-date", "cd-style", "cd-yearly"]) {
+    $(id).addEventListener(id === "cd-name" ? "input" : "change", buildCountdown);
+  }
+
+  // date & weather
+  for (const sel of [$("dw-line1"), $("dw-line2")]) for (const [v, l] of DW_ITEMS) sel.append(new Option(l, v));
+  $("dw-line1").value = "date";
+  $("dw-line2").value = "forecast";
+  // example labels computed by the Pi so they match what the sign will show
+  let examples = DATE_FMTS;
+  try {
+    examples = (await api("POST", "/api/resolve", { texts: DATE_FMTS.map((f) => `{date:${f}}`) })).texts;
+  } catch { /* fall back to raw formats */ }
+  DATE_FMTS.forEach((f, i) => $("dw-datefmt").append(new Option(examples[i], f)));
+  for (const id of ["dw-line1", "dw-line2", "dw-datefmt"]) $(id).addEventListener("change", buildDateWx);
+
+  document.querySelectorAll("input[name=ctype]").forEach((r) =>
+    r.addEventListener("change", (e) => {
+      setContentType(e.target.value);
+      if (e.target.value === "countdown") buildCountdown();
+      if (e.target.value === "datewx") buildDateWx();
+    }));
+
+  $("btn-wx-set").onclick = (e) => {
+    const query = $("wx-query").value.trim();
+    if (!query) return toast("Enter a city, ZIP/postcode or lat,lon", true);
+    withBusy(e.target, async () => {
+      const w = await api("PUT", "/api/weather/location", { query, units: $("wx-units").value });
+      toast(w.error ? `Location set, but ${w.error}` : `Weather location: ${w.location.name}`, !!w.error);
+      $("wx-query").value = "";
+      await refreshStatus();
+      updateEditorPreview();
+    });
+  };
+}
+
+function weatherSummary(w) {
+  if (!w?.enabled) return "disabled";
+  if (!w.location) return "no location set";
+  const d = w.data;
+  const base = w.location.name;
+  if (!d) return `${base} · ${w.error || "loading…"}`;
+  return `${base} · ${d.conditions}, Hi ${d.high} Lo ${d.low}, now ${d.temp}${d.unit}` +
+    (w.error ? ` · ${w.error}` : "");
+}
+
+let wxUnitsInit = false;
+function renderWeather(w) {
+  if (!w) return;
+  if (!wxUnitsInit) { $("wx-units").value = w.units; wxUnitsInit = true; }
+  let text;
+  if (!w.enabled) text = "Weather is disabled in config.yaml (weather.enabled).";
+  else if (!w.location) text = "No location set yet. Weather values show \"--\" until you set one.";
+  else {
+    const d = w.data;
+    const when = d ? ` · updated ${new Date(d.updated_at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+    text = `📍 ${weatherSummary(w)}${when}`;
+  }
+  $("wx-info").textContent = text;
+  $("wx-query").placeholder = w.location ? `Currently: ${w.location.name}` : "City, ZIP/postcode, or lat,lon";
+}
 
 renderPlaylist();
 init().catch((e) => toast(`Failed to load: ${e.message}`, true));

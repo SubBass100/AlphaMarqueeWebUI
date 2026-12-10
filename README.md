@@ -69,6 +69,39 @@ Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
 `{flash}`…`{/flash}`, `{wide}`…`{/wide}`, `{speed:1-5}`, `{time}`. Write `{{`
 for a literal `{`.
 
+## Dynamic content (countdowns, date, weather)
+
+Dynamic tokens in any message, preset, alert or MQTT payload are filled in **by
+the Pi** and kept up to date. The service re-checks them every 20 s and sends
+to the sign only when the text actually changes, for example at midnight or
+when the forecast updates. With `"live": true` the change is a zero-flicker
+in-place update.
+
+| Token | Example output |
+|---|---|
+| `{date}` / `{date:%A, %B %-d}` | `Thu Dec 10` / `Thursday, December 10` (any strftime) |
+| `{days_until:12-25}` `{days_label:12-25}` | `15` `days` (yearly; `0` on the day) |
+| `{days_until:2027-06-01}` | days to a fixed date |
+| `{days_since:2020-01-01}` | days elapsed |
+| `{forecast}` | `Partly cloudy Hi 72 Lo 55` (+ ` Rain 40%` when 20% or more) |
+| `{temp}` `{high}` `{low}` `{unit}` `{conditions}` `{rain}` | `68` `72` `55` `F` `Partly cloudy` `40` |
+
+In the dashboard, choose **Content → Countdown** or **Content → Date & weather**
+to build these without typing tokens. Set the weather location there, or in
+`config.yaml` (`weather.location`). Weather comes from Open-Meteo, which is free
+and needs no key.
+
+```bash
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"text":"{days_until:12-25} {days_label:12-25} until Christmas","live":true,"color":"green"}'
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"layout":"double","text":"{date}","text2":"{forecast}","live":true,"color2":"green"}'
+curl -X PUT localhost:8080/api/weather/location -H 'Content-Type: application/json' \
+  -d '{"query":"Chicago","units":"fahrenheit"}'
+```
+Other endpoints: `GET /api/weather`, `POST /api/weather/refresh`, and
+`POST /api/resolve` `{"texts":[...]}`, which previews how the Pi resolves tokens.
+
 ## MQTT
 
 Set `mqtt.enabled: true` (or `ALPHA_MQTT_ENABLED=true`). The topics use the

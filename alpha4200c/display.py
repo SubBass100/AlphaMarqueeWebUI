@@ -27,6 +27,7 @@ from pydantic import TypeAdapter
 
 from . import protocol
 from .config import SignConfig
+from .dynamic import Resolver, has_tokens
 from .models import (
     AlertRequest,
     ClearState,
@@ -61,10 +62,11 @@ class Result:
 
 
 class DisplayManager:
-    def __init__(self, sign: AlphaSign, cfg: SignConfig, store=None):
+    def __init__(self, sign: AlphaSign, cfg: SignConfig, store=None, resolver: Resolver | None = None):
         self.sign = sign
         self.cfg = cfg
         self.store = store
+        self.resolver = resolver or Resolver()
         self._lock = threading.RLock()
         self.state: DisplayState = ClearState()
         self.source = "startup"
@@ -72,6 +74,9 @@ class DisplayManager:
         self._alert: _Alert | None = None
         self._frame_on_sign: tuple | None = None
         self._strings_on_sign: dict[str, str] = {}
+        self._text_on_sign: list[str] | None = None  # segments last written to TEXT A
+        self._ticker: threading.Thread | None = None
+        self._ticker_stop = threading.Event()
         self._listeners: list[Callable[[], None]] = []
         self._persist_timer: threading.Timer | None = None
         self._last_persist = 0.0
@@ -119,7 +124,33 @@ class DisplayManager:
         log.info("sign re-initialised")
         return futs
 
+    def start_ticker(self) -> None:
+        """Re-resolve dynamic tokens periodically (dates, countdowns, weather)."""
+        if self._ticker and self._ticker.is_alive():
+            return
+        self._ticker_stop.clear()
+
+        def run():
+            while not self._ticker_stop.wait(self.cfg.dynamic_refresh_seconds):
+                try:
+                    self.refresh_dynamic()
+                except Exception:  # pragma: no cover
+                    log.exception("dynamic refresh failed")
+
+        self._ticker = threading.Thread(target=run, name="dynamic-refresh", daemon=True)
+        self._ticker.start()
+
+    def refresh_dynamic(self) -> list[Future]:
+        """Send only what changed since the last render (no-op for static text)."""
+        with self._lock:
+            futs = self._render(self._alert.state if self._alert else self.state, force=False)
+        if futs:
+            log.info("dynamic content changed, %d packet(s) sent", len(futs))
+            self._notify()
+        return futs
+
     def shutdown(self) -> None:
+        self._ticker_stop.set()
         with self._lock:
             if self._alert:
                 self._alert.timer.cancel()
@@ -130,6 +161,7 @@ class DisplayManager:
     def _allocate(self) -> Future:
         self._frame_on_sign = None
         self._strings_on_sign = {}
+        self._text_on_sign = None
         return self.sign.allocate()
 
     # ------------------------------------------------------------ public ops
@@ -205,12 +237,31 @@ class DisplayManager:
             effective = self._alert.state if self._alert else self.state
             return {
                 "showing": effective.model_dump(),
+                "rendered": self._rendered(effective),
+                "dynamic": self._is_dynamic(effective),
                 "base": self.state.model_dump(),
                 "source": self.source,
                 "updated_at": self.updated_at,
                 "alert": alert,
                 "live_frame_cached": self._frame_on_sign is not None,
             }
+
+    def _is_dynamic(self, state: DisplayState) -> bool:
+        if isinstance(state, TextState):
+            return any(has_tokens(p.text) for p in state.pages)
+        if isinstance(state, LiveState):
+            return any(has_tokens(line) for line in state.lines)
+        return False
+
+    def _rendered(self, state: DisplayState) -> dict:
+        """State with dynamic tokens replaced by their current values."""
+        d = state.model_dump()
+        if isinstance(state, TextState):
+            for page in d["pages"]:
+                page["text"] = self.resolver.resolve(page["text"])
+        elif isinstance(state, LiveState):
+            d["lines"] = self._live_lines(state)
+        return d
 
     # ------------------------------------------------------------ state build
     def _text_state(self, req: DisplayRequest) -> TextState:
@@ -234,7 +285,9 @@ class DisplayManager:
 
         def line(i: int, new: str | None) -> str:
             if new is not None:
-                return protocol.strip_tags(new)[: self.cfg.string_size]
+                # keep the template (dynamic tokens); tags are stripped and the
+                # text truncated at render time, after tokens are resolved
+                return protocol.sanitize(new)
             return prev_lines[i] if i < len(prev_lines) else ""
 
         lines = [line(0, req.text)]
@@ -259,7 +312,7 @@ class DisplayManager:
         body = (
             protocol.color_code(p.color or self.cfg.default_color)
             + protocol.font_code(p.font or self.cfg.default_font)
-            + (protocol.translate_tags(p.text) or " ")
+            + (protocol.translate_tags(self.resolver.resolve(p.text)) or " ")
         )
         return protocol.text_segment(body, mode=p.mode or "hold", position=p.position, special=p.special)
 
@@ -316,17 +369,25 @@ class DisplayManager:
         self._notify()
         return Result(futs, deferred)
 
-    def _render(self, state: DisplayState) -> list[Future]:
+    def _render(self, state: DisplayState, force: bool = True) -> list[Future]:
+        """force=False (dynamic ticker): skip the TEXT write if nothing changed."""
         if isinstance(state, LiveState):
             return self._render_live(state)
+        segments = self._segments(state)
+        if not force and segments == self._text_on_sign:
+            return []
         self._frame_on_sign = None
-        return [self.sign.write_text(self._segments(state))]
+        self._text_on_sign = segments
+        return [self.sign.write_text(segments)]
+
+    def _live_lines(self, s: LiveState) -> list[str]:
+        return [protocol.strip_tags(self.resolver.resolve(line))[: self.cfg.string_size] for line in s.lines]
 
     def _render_live(self, s: LiveState) -> list[Future]:
         futs: list[Future] = []
         frame_key = (s.layout, s.color, s.color2, s.font, s.mode, s.special)
         rewrite_frame = frame_key != self._frame_on_sign
-        for label, text in zip(STRING_LABELS, s.lines):
+        for label, text in zip(STRING_LABELS, self._live_lines(s)):
             if rewrite_frame or self._strings_on_sign.get(label) != text:
                 futs.append(self.sign.write_string(label, text))
                 self._strings_on_sign[label] = text
@@ -334,6 +395,7 @@ class DisplayManager:
             # Strings first so the frame's first paint already shows new text.
             futs.append(self.sign.write_text(self._live_frame(s)))
             self._frame_on_sign = frame_key
+            self._text_on_sign = None
         return futs
 
     # ------------------------------------------------------------ persistence

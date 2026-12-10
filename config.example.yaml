@@ -23,6 +23,7 @@ sign:
   default_font: null          # 5high | 7high | 10high | full | ... (null = sign default)
   default_alert_seconds: 15
   persist_interval: 15        # min seconds between SQLite writes for live updates
+  dynamic_refresh_seconds: 20 # how often {date}/{days_until:..}/{forecast} tokens are re-checked
 
 mqtt:
   enabled: false
@@ -34,6 +35,14 @@ mqtt:
   client_id: null             # default: alpha4200c-<hostname>
   tls: false
   keepalive: 60
+
+weather:                      # Open-Meteo, free, no API key (needs internet on the Pi)
+  enabled: true
+  location: null              # e.g. "Chicago" or "60601"; or set it from the dashboard
+  latitude: null              # optional: coordinates instead of a place name
+  longitude: null
+  units: fahrenheit           # fahrenheit | celsius
+  refresh_minutes: 30
 
 web:
   host: 0.0.0.0

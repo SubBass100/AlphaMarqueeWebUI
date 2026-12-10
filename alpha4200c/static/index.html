@@ -40,6 +40,52 @@
         </div>
       </div>
       <form id="compose" autocomplete="off">
+        <div class="content-type">
+          <span class="ct-label">Content</span>
+          <div class="seg" role="radiogroup" aria-label="Content type">
+            <label><input type="radio" name="ctype" value="text" checked> Text</label>
+            <label><input type="radio" name="ctype" value="countdown"> Countdown</label>
+            <label><input type="radio" name="ctype" value="datewx"> Date &amp; weather</label>
+          </div>
+        </div>
+
+        <div id="panel-countdown" class="builder hidden">
+          <div class="quick" id="cd-quick" aria-label="Common events"></div>
+          <div class="row">
+            <label class="field">Event name <input id="cd-name" maxlength="60" value="Christmas"></label>
+            <label class="field">Date <input id="cd-date" type="date"></label>
+          </div>
+          <div class="row">
+            <label class="field">Wording <select id="cd-style">
+              <option value="until">15 days until Christmas</option>
+              <option value="to">15 days to Christmas</option>
+              <option value="in">Christmas in 15 days</option>
+              <option value="number">15 (number only)</option>
+            </select></label>
+            <label class="check"><input type="checkbox" id="cd-yearly" checked> Repeats every year</label>
+          </div>
+        </div>
+
+        <div id="panel-datewx" class="builder hidden">
+          <div class="row">
+            <label class="field">Line 1 <select id="dw-line1"></select></label>
+            <label class="field">Line 2 <select id="dw-line2"></select></label>
+            <label class="field">Date style <select id="dw-datefmt"></select></label>
+          </div>
+          <div class="row wx-row">
+            <label class="field">Weather location <input id="wx-query" maxlength="200" placeholder="City, ZIP/postcode, or lat,lon"></label>
+            <label class="field units">Units <select id="wx-units">
+              <option value="fahrenheit">°F</option><option value="celsius">°C</option></select></label>
+            <button type="button" id="btn-wx-set">Set location</button>
+          </div>
+          <p id="wx-info" class="muted small"></p>
+        </div>
+
+        <p id="dyn-hint" class="hint hidden">
+          ⟳ This message has <b>dynamic values</b>. The Pi recalculates them every few seconds and updates the sign
+          only when they change. Use <b>Live update</b> to change the text in place with no flicker.
+        </p>
+
         <label class="field">Line 1
           <textarea id="text1" rows="2" maxlength="2000" placeholder="Hello {green}world">Hello {green}world</textarea>
         </label>
@@ -47,6 +93,7 @@
           <textarea id="text2" rows="2" maxlength="2000" placeholder="Bottom line"></textarea>
         </label>
         <div class="tags" id="tags" aria-label="Insert formatting tag"></div>
+        <div class="tags dyn" id="dyntags" aria-label="Insert dynamic value"><span class="ct-label">Dynamic</span></div>
         <div class="row">
           <label class="field">Color <select id="color"></select></label>
           <label class="field line2 hidden">Color 2 <select id="color2"></select></label>

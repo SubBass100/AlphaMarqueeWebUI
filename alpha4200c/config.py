@@ -36,6 +36,7 @@ class SignConfig(BaseModel):
     default_font: str | None = None
     default_alert_seconds: int = Field(15, ge=1, le=3600)
     persist_interval: float = Field(15.0, ge=1)
+    dynamic_refresh_seconds: float = Field(20.0, ge=1)
 
 
 class MqttConfig(BaseModel):
@@ -50,6 +51,15 @@ class MqttConfig(BaseModel):
     keepalive: int = 60
 
 
+class WeatherConfig(BaseModel):
+    enabled: bool = True
+    location: str | None = None  # place name, geocoded via Open-Meteo
+    latitude: float | None = None
+    longitude: float | None = None
+    units: Literal["fahrenheit", "celsius"] = "fahrenheit"
+    refresh_minutes: float = Field(30.0, ge=5)
+
+
 class WebConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8080
@@ -59,12 +69,13 @@ class AppConfig(BaseModel):
     serial: SerialConfig = SerialConfig()
     sign: SignConfig = SignConfig()
     mqtt: MqttConfig = MqttConfig()
+    weather: WeatherConfig = WeatherConfig()
     web: WebConfig = WebConfig()
     data_dir: str = "./data"
     log_level: str = "INFO"
 
 
-_SECTIONS = ("serial", "sign", "mqtt", "web")
+_SECTIONS = ("serial", "sign", "mqtt", "weather", "web")
 
 
 def _env_overrides(env: dict[str, str]) -> dict:
@@ -76,7 +87,7 @@ def _env_overrides(env: dict[str, str]) -> dict:
             key = f"ALPHA_{section}_{field}".upper()
             if key in env:
                 val: str | None = env[key]
-                if val == "" and field in ("username", "password", "client_id", "default_font"):
+                if val == "" and field in ("username", "password", "client_id", "default_font", "location", "latitude", "longitude"):
                     val = None
                 out.setdefault(section, {})[field] = val
     for field in ("data_dir", "log_level"):

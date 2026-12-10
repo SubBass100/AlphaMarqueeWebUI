@@ -10,17 +10,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, protocol
 from .config import AppConfig, load_config
 from .display import DisplayManager, Result
+from .dynamic import TOKEN_NAMES, Resolver
 from .models import AlertRequest, DisplayRequest, Preset, PresetIn
 from .mqtt_bridge import MqttBridge
 from .presets import DuplicateName, Store
 from .sign import AlphaSign
 from .transport import SerialLink
+from .weather import WeatherError, WeatherService
 
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -35,6 +39,8 @@ class Services:
     store: Store
     manager: DisplayManager
     mqtt: MqttBridge
+    weather: WeatherService
+    resolver: Resolver
 
     def status(self) -> dict:
         return {
@@ -42,6 +48,7 @@ class Services:
             "display": self.manager.snapshot(),
             "serial": self.link.status(),
             "mqtt": self.mqtt.status(),
+            "weather": self.weather.snapshot(),
             "presets": [p.model_dump() for p in self.store.list_presets()],
             "limits": {
                 "text_file_size": self.cfg.sign.text_file_size,
@@ -57,8 +64,10 @@ def build_services(cfg: AppConfig) -> Services:
     link = SerialLink(cfg.serial)
     sign = AlphaSign(link, cfg.sign, cfg.serial)
     store = Store(Path(cfg.data_dir) / "alpha4200c.db") if cfg.data_dir != ":memory:" else Store(":memory:")
-    manager = DisplayManager(sign, cfg.sign, store)
-    svc = Services(cfg, link, sign, store, manager, None)  # type: ignore[arg-type]
+    weather = WeatherService(cfg.weather, store)
+    resolver = Resolver(weather)
+    manager = DisplayManager(sign, cfg.sign, store, resolver)
+    svc = Services(cfg, link, sign, store, manager, None, weather, resolver)  # type: ignore[arg-type]
     svc.mqtt = MqttBridge(cfg.mqtt, manager, store, svc.status)
     manager.add_listener(svc.mqtt.publish_status)
     link.on_reconnect = manager.reinit
@@ -78,18 +87,35 @@ async def _wait(futs: list[Future]) -> list[str]:
         raise HTTPException(503, f"serial write failed: {exc}") from exc
 
 
-def create_app(cfg: AppConfig | None = None) -> FastAPI:
+class LocationIn(BaseModel):
+    query: str | None = Field(None, max_length=200, description="place name, ZIP/postcode or 'lat,lon'")
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+    name: str | None = Field(None, max_length=100)
+    units: str | None = Field(None, pattern="^(fahrenheit|celsius)$")
+
+
+class ResolveIn(BaseModel):
+    texts: list[str | None] = Field(..., max_length=64)
+
+
+def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     cfg = cfg or load_config()
     svc = build_services(cfg)
+    if weather_fetch is not None:  # tests inject a fake HTTP fetcher
+        svc.weather._fetch = weather_fetch
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         svc.link.start()
+        svc.weather.start()
         svc.manager.initialize()
+        svc.manager.start_ticker()
         svc.mqtt.start()
         log.info("serial target: %s (%s)", svc.link.target, cfg.serial.port)
         yield
         svc.mqtt.stop()
+        svc.weather.stop()
         svc.manager.shutdown()
         svc.link.stop()
         svc.store.close()
@@ -150,6 +176,40 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     async def reinit():
         """Re-send E$ memory allocation and redraw (after a sign power cycle)."""
         return await _respond(Result(svc.manager.reinit()))
+
+    # ------------------------------------------------------------ dynamic content
+    @app.post("/api/resolve")
+    async def resolve(body: ResolveIn):
+        """Resolve dynamic tokens ({date}, {days_until:12-25}, {forecast}...) as the Pi sees them now."""
+        return {"texts": [svc.resolver.resolve(t) if t else t for t in body.texts], "tokens": list(TOKEN_NAMES)}
+
+    @app.get("/api/weather")
+    async def weather():
+        return svc.weather.snapshot()
+
+    @app.put("/api/weather/location")
+    async def set_location(body: LocationIn):
+        try:
+            snap = await run_in_threadpool(
+                svc.weather.set_location,
+                body.query,
+                latitude=body.latitude,
+                longitude=body.longitude,
+                name=body.name,
+                units=body.units,
+            )
+        except WeatherError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"location lookup failed: {exc}") from exc
+        await run_in_threadpool(svc.manager.refresh_dynamic)
+        return snap
+
+    @app.post("/api/weather/refresh")
+    async def refresh_weather():
+        await run_in_threadpool(svc.weather.refresh)
+        await run_in_threadpool(svc.manager.refresh_dynamic)
+        return svc.weather.snapshot()
 
     @app.get("/api/debug/packets")
     async def packets():

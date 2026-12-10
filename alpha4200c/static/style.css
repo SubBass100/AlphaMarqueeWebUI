@@ -124,3 +124,20 @@ summary { cursor: pointer; font-weight: 600; }
 }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 .toast.err { border-color: var(--red); color: #ffb4ab; }
+
+/* ---- content builders / dynamic values ---- */
+.content-type { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.ct-label { font-size: 12px; color: var(--muted); }
+.builder {
+  border: 1px dashed #3a3f48; border-radius: 8px; padding: 12px 12px 2px; margin-bottom: 12px; background: #16181c;
+}
+.builder .check { margin-bottom: 10px; }
+.quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.quick button { padding: 3px 10px; font-size: 12px; border-radius: 99px; }
+.wx-row { align-items: flex-end; }
+.wx-row button { margin-bottom: 10px; }
+.field.units { max-width: 110px; min-width: 90px; }
+.tags.dyn { align-items: center; }
+.tags.dyn .ct-label { margin-right: 4px; }
+.tags.dyn button { border-color: #2d4a6b; color: #9cc8ff; }
+.hint { background: #14233a; border: 1px solid #2d4a6b; color: #b9d7ff; border-radius: 7px; padding: 7px 10px; font-size: 12px; margin: 0 0 10px; }

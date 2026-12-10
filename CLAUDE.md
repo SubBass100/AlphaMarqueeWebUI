@@ -20,6 +20,8 @@ alpha4200c/            Python package
   transport.py         SerialLink: THE ONLY code that touches /dev/ttyUSB0 (queue + writer thread)
   sign.py              AlphaSign: protocol commands -> SerialLink (allocate, write text/string)
   display.py           DisplayManager: state, zero-flicker live frame, alerts, persistence
+  dynamic.py           Resolver: {date} {days_until:MM-DD} {forecast}... tokens (pure, clock injectable)
+  weather.py           WeatherService: Open-Meteo fetch + cache thread, location (SQLite kv)
   models.py            pydantic request/state models
   presets.py           SQLite preset store + key/value store (last state)
   mqtt_bridge.py       paho-mqtt v2 client
@@ -183,6 +185,42 @@ Formatting goes through `{tags}`: `{red}` `{green}` `{amber}` `{yellow}`
 `{speed:1-5}`, `{nohold}`, `{flash}`/`{/flash}`, `{wide}`/`{/wide}`, `{nl}`,
 `{page}`, `{time}`. Write `{{` for a literal `{`. Unknown tags stay as literal
 text.
+
+## Dynamic content (`dynamic.py`, `weather.py`)
+
+Dynamic tokens are a **second, separate tag namespace**. They are replaced with
+text on the Pi before `protocol.translate_tags`, so they never reach the sign
+as codes:
+`{date[:strftime]}`, `{days_until:MM-DD|YYYY-MM-DD}`, `{days_label:...}`,
+`{days_since:...}`, `{temp}` `{high}` `{low}` `{unit}` `{conditions}` `{rain}`
+`{forecast}`. A bad argument resolves to `??`; missing weather resolves to `--`.
+
+- State stores the **template**. Tokens are resolved at render time in
+  `DisplayManager` (`_page_segment` for TEXT, `_live_lines` for live strings,
+  where tags are stripped and the text truncated *after* resolution).
+  `snapshot()["rendered"]` holds the resolved view that the dashboard's
+  "On sign" preview and MQTT status use. `snapshot()["dynamic"]` flags
+  templates.
+- `DisplayManager.start_ticker()` calls `refresh_dynamic()` every
+  `sign.dynamic_refresh_seconds` (default 20 s). It renders with `force=False`:
+  TEXT is rewritten only if the resolved segments differ from `_text_on_sign`,
+  and live strings only if they changed (the existing zero-flicker cache).
+  Static messages are therefore never resent. Explicit user sends always
+  write (`force=True`).
+- Dates use the **Pi's local clock and timezone**. Make sure NTP and the
+  timezone are right (`timedatectl`). `%-d` (no zero padding) is used by
+  default; `_strftime` emulates it where libc lacks it.
+- Weather: Open-Meteo forecast + geocoding (no key). The Pi needs outbound
+  HTTPS to `api.open-meteo.com` and `geocoding-api.open-meteo.com`. Data is
+  cached and refreshed every `weather.refresh_minutes` (2 min retry after an
+  error). Resolution only reads the cache and never blocks. A location set
+  from the dashboard (`PUT /api/weather/location`) is stored in SQLite kv
+  `weather_location` and overrides `config.yaml`.
+- Tests inject a fake fetcher (`create_app(cfg, weather_fetch=...)`,
+  `WeatherService(fetch=...)`) and a fake clock (`Resolver(now=...)`). Never
+  hit the network in tests.
+- A forecast line can exceed 200 px in hold mode (≈33 chars at 5x7). Suggest
+  Rotate, or the "High / low" item, for long conditions.
 
 ## Serial concurrency (`transport.SerialLink`)
 
