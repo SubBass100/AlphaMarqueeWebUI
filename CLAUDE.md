@@ -108,8 +108,42 @@ Files allocated at startup (`sign.allocate_on_startup: true`):
 - STRING pool `3`..`9`, `B`.. (first `sign.string_pool_size`, default 8):
   used by blank-free playlists (see Rotation playlists).
 
+- SMALL DOTS PICTURE pools: icons `O`.. (first `sign.icon_pool_size`, default
+  8, each 16x16), then animation frames (`sign.anim_pool_size`, default 0,
+  each `anim_frame_height` x `anim_frame_width`). Labels `O`..`Z` then
+  `a`..`u` (33 in total, `sign.PICTURE_LABELS`). With both pools at 0 the
+  allocation is byte-for-byte the one earlier versions sent.
+
 The sign silently ignores writes to labels that were not allocated. If text
 stops appearing after a sign power cycle, call `POST /api/reinit`.
+
+### Pictures: SMALL DOTS PICTURE files *(all unverified on this unit)*
+
+Codes are from the Alpha protocol spec as implemented by the `alphasign` and
+`alphasignpy` libraries (the spec PDF could not be fetched from the dev
+container). Byte-exact tests: `tests/test_pictures_protocol.py`.
+
+| What | Bytes |
+|---|---|
+| Memory-config entry | label `D` `L` HH WW `2000` (HH/WW = height/width, 2 hex each; `2000` = tri-colour, `1000` = mono) |
+| Write picture | `I` label HH WW, **pause >= 100 ms**, then one row per line of pixel chars, each row ended by CR (`\x0d`) |
+| Pixel chars | `0` off, `1` red, `2` green, `3` amber (`4`-`8` exist on 8-colour signs) |
+| Show in TEXT | `\x14` + label, inline with the text |
+
+- Limits: height 1..31 (0x1F), width 1..255.
+- The 100 ms pause between the header and the rows is sent by
+  `SerialLink` (`submit(list_of_chunks, chunk_pause=...)`, built by
+  `protocol.frame_parts`). The rest of the code never sleeps mid-packet.
+- Internally pixels are the 1-char palette `.` off, `R` red, `G` green,
+  `A` amber (also the `alpha-anim` JSON format); `protocol.write_picture`
+  translates to the sign's digits.
+- Upload cost at 9600 baud: about 0.3 s for 16x16, 3.4 s for 200x16
+  (`protocol.picture_bytes` / `upload_seconds`).
+- Hardware test: `scripts/send_raw.py --icon-test` (stop the service first).
+  It checks that pictures display, the colour codes and orientation, how
+  icons align with each font, whether re-uploading a visible picture blanks
+  the sign, and whether an 8x8 picture fits in a 16x16 file. Record the
+  results here and set `sign.picture_upload_blanks` accordingly.
 
 ### Zero-flicker live updates (`DisplayManager._render_live`)
 

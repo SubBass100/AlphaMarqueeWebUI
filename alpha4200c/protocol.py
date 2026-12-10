@@ -30,12 +30,14 @@ ADDRESS_BROADCAST = "00"
 CMD_WRITE_TEXT = "A"
 CMD_WRITE_SPECIAL = "E"
 CMD_WRITE_STRING = "G"
+CMD_WRITE_SMALL_DOTS = "I"  # SMALL DOTS PICTURE (unverified on this unit)
 
 # Special-function codes (after "E")
 SPECIAL_MEMORY_CONFIG = "$"
 
 # In-text control codes
 CALL_STRING = "\x10"
+CALL_SMALL_DOTS = "\x14"  # + label: show a SMALL DOTS PICTURE inline (unverified)
 CALL_TIME = "\x13"
 NEWLINE = "\x0d"
 NEW_PAGE = "\x0c"
@@ -389,6 +391,31 @@ def shortest_common_supersequence(a: list, b: list) -> list:
 # --------------------------------------------------------------------------
 # Packet construction
 # --------------------------------------------------------------------------
+def frame_parts(
+    parts: list[str | bytes],
+    *,
+    type_code: str = TYPE_ALL_SIGNS,
+    address: str = ADDRESS_BROADCAST,
+    wakeup_nuls: int = MIN_WAKEUP_NULS,
+) -> list[bytes]:
+    """Like frame(), but split into chunks to be written with a pause between
+    (the joined chunks equal frame(''.join(parts)))."""
+    enc = [p.encode("ascii") if isinstance(p, str) else p for p in parts]
+    whole = frame(b"".join(enc), type_code=type_code, address=address, wakeup_nuls=wakeup_nuls)
+    out, pos = [], 0
+    head = len(whole) - len(b"".join(enc)) - 1  # framing before the payload
+    cuts = []
+    acc = head
+    for p in enc[:-1]:
+        acc += len(p)
+        cuts.append(acc)
+    for c in cuts:
+        out.append(whole[pos:c])
+        pos = c
+    out.append(whole[pos:])
+    return out
+
+
 def frame(
     payload: str | bytes,
     *,
@@ -417,8 +444,73 @@ def frame(
 @dataclass(frozen=True)
 class FileSpec:
     label: str
-    kind: str  # "text" | "string"
-    size: int
+    kind: str  # "text" | "string" | "picture"
+    size: int = 0  # bytes (text/string)
+    height: int = 0  # pixels (picture)
+    width: int = 0
+
+
+# ---------------------------------------------------------------- pictures
+# SMALL DOTS PICTURE files. Codes taken from the Alpha protocol spec as
+# implemented by the alphasign / alphasignpy libraries; *unverified* on the
+# 4200C. One ASCII character per pixel, each row ended by CR.
+PIXEL_CODES = {"off": "0", "red": "1", "green": "2", "amber": "3"}
+# the one-character palette used everywhere else in this project (and in the
+# alpha-anim JSON format): '.' off, R red, G green, A amber
+PIXEL_CHARS = {".": "0", "R": "1", "G": "2", "A": "3"}
+PICTURE_COLOR_TRICOLOR = "2000"  # memory-config colour status ("1000" mono)
+MAX_PICTURE_HEIGHT = 31  # 0x1F
+MAX_PICTURE_WIDTH = 255  # 0xFF
+# The sign needs >= 100 ms between the picture header (label, height, width)
+# and the row data, so a picture packet is sent in two chunks.
+PICTURE_HEADER_PAUSE = 0.1
+
+
+def check_rows(rows: list[str]) -> tuple[int, int]:
+    """Validate pixel rows ('.RGA' characters); return (height, width)."""
+    if not rows:
+        raise ProtocolError("picture has no rows")
+    width = len(rows[0])
+    if not 1 <= len(rows) <= MAX_PICTURE_HEIGHT:
+        raise ProtocolError(f"picture height must be 1..{MAX_PICTURE_HEIGHT}")
+    if not 1 <= width <= MAX_PICTURE_WIDTH:
+        raise ProtocolError(f"picture width must be 1..{MAX_PICTURE_WIDTH}")
+    for y, row in enumerate(rows):
+        if len(row) != width:
+            raise ProtocolError(f"row {y} is {len(row)} pixels wide, expected {width}")
+        bad = set(row) - set(PIXEL_CHARS)
+        if bad:
+            raise ProtocolError(f"row {y} has invalid pixel characters {''.join(sorted(bad))!r}")
+    return len(rows), width
+
+
+def write_picture(label: str, rows: list[str]) -> tuple[str, str]:
+    """WRITE SMALL DOTS PICTURE as (header, data).
+
+    ``I`` + label + height (2 hex) + width (2 hex), then one row of pixel
+    codes ('0' off, '1' red, '2' green, '3' amber) per line, each ended by CR.
+    Send the header, wait PICTURE_HEADER_PAUSE, then the data.
+    """
+    check_label(label)
+    h, w = check_rows(rows)
+    table = str.maketrans(PIXEL_CHARS)
+    data = "".join(row.translate(table) + NEWLINE for row in rows)
+    return f"{CMD_WRITE_SMALL_DOTS}{label}{h:02X}{w:02X}", data
+
+
+def call_picture(label: str) -> str:
+    """Control code that shows a SMALL DOTS PICTURE inside TEXT."""
+    return CALL_SMALL_DOTS + check_label(label)
+
+
+def picture_bytes(height: int, width: int, *, wakeup_nuls: int = MIN_WAKEUP_NULS) -> int:
+    """Bytes on the wire for one picture upload (framing included)."""
+    return wakeup_nuls + 1 + 3 + 1 + 6 + height * (width + 1) + 1
+
+
+def upload_seconds(nbytes: int, baudrate: int = 9600, *, pauses: int = 0) -> float:
+    """8N1 = 10 bits per byte, plus the per-packet pauses."""
+    return nbytes * 10 / baudrate + pauses
 
 
 def memory_config(files: list[FileSpec]) -> str:
@@ -434,6 +526,11 @@ def memory_config(files: list[FileSpec]) -> str:
             if not 1 <= f.size <= MAX_STRING_SIZE:
                 raise ProtocolError(f"string size must be 1..{MAX_STRING_SIZE}")
             parts.append(f"{f.label}BL{f.size:04X}0000")
+        elif f.kind == "picture":
+            if not (1 <= f.height <= MAX_PICTURE_HEIGHT and 1 <= f.width <= MAX_PICTURE_WIDTH):
+                raise ProtocolError("picture size out of range")
+            # label, 'D' (DOTS PICTURE), 'L' locked, height + width (2 hex each), colour status
+            parts.append(f"{f.label}DL{f.height:02X}{f.width:02X}{PICTURE_COLOR_TRICOLOR}")
         else:
             raise ProtocolError(f"unsupported file kind {f.kind!r}")
     return "".join(parts)

@@ -34,6 +34,8 @@ class _Job:
     data: bytes
     delay_after: float
     label: str
+    chunks: list[bytes] | None = None  # written one by one with chunk_pause between
+    chunk_pause: float = 0.0
     future: Future = field(default_factory=Future)
 
 
@@ -71,11 +73,23 @@ class SerialLink:
         self._close()
 
     # ------------------------------------------------------------------ public
-    def submit(self, data: bytes, *, delay_after: float | None = None, label: str = "") -> Future:
+    def submit(
+        self,
+        data: bytes | list[bytes],
+        *,
+        delay_after: float | None = None,
+        label: str = "",
+        chunk_pause: float = 0.0,
+    ) -> Future:
+        """Queue one packet. ``data`` may be a list of chunks of one packet that
+        are written with ``chunk_pause`` seconds between them (picture uploads)."""
+        chunks = list(data) if isinstance(data, list) else None
         job = _Job(
-            data=data,
+            data=b"".join(chunks) if chunks is not None else data,
             delay_after=self.cfg.inter_packet_delay if delay_after is None else delay_after,
             label=label,
+            chunks=chunks,
+            chunk_pause=chunk_pause,
         )
         if not self._thread or not self._thread.is_alive():
             job.future.set_exception(RuntimeError("serial link not started"))
@@ -181,7 +195,13 @@ class SerialLink:
                 job.future.set_result(None)
                 continue
             try:
-                target = self._write(job.data)
+                if job.chunks:
+                    for i, chunk in enumerate(job.chunks):
+                        if i and job.chunk_pause:
+                            time.sleep(job.chunk_pause)
+                        target = self._write(chunk)
+                else:
+                    target = self._write(job.data)
                 self._record(job, target, None)
                 job.future.set_result(target)
             except Exception as exc:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,22 @@ class SignConfig(BaseModel):
     # Measure with the dashboard's Sign timing test; the dashboard value wins.
     hold_seconds: float = Field(4.0, ge=0.5, le=60)
     transition_seconds: float = Field(1.0, ge=0, le=60)
+    # SMALL DOTS PICTURE pools, allocated at startup (0 = none; both 0 gives
+    # exactly the allocation of earlier versions). Labels O..Z then a..u (33).
+    icon_pool_size: int = Field(8, ge=0, le=33)  # 16x16 icon files
+    anim_pool_size: int = Field(0, ge=0, le=33)  # animation frame files (off until enabled)
+    anim_frame_width: int = Field(200, ge=1, le=255)
+    anim_frame_height: int = Field(16, ge=1, le=31)
+    # Assume uploading a picture that is on screen makes the sign blank or
+    # glitch (unverified). Set false once send_raw.py --icon-test shows it doesn't:
+    # icons can then be swapped in place in blank-free playlists.
+    picture_upload_blanks: bool = True
+
+    @model_validator(mode="after")
+    def _v_pools(self):
+        if self.icon_pool_size + self.anim_pool_size > 33:
+            raise ValueError("icon_pool_size + anim_pool_size must be at most 33 (picture labels O..Z, a..u)")
+        return self
 
 
 class MqttConfig(BaseModel):

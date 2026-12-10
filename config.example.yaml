@@ -29,6 +29,12 @@ sign:
                               # without the sign blanking; 0 = old behaviour
   hold_seconds: 4             # the sign's own pause per page (measure it: dashboard > Sign > Timing test)
   transition_seconds: 1       # rough length of one transition animation
+  icon_pool_size: 8           # 16x16 picture files for icons (0 = none)
+  anim_pool_size: 0           # animation frame picture files (0 = animations off)
+  anim_frame_width: 200       # size of each animation frame file
+  anim_frame_height: 16
+  picture_upload_blanks: true # set false if send_raw.py --icon-test shows that
+                              # re-uploading a visible picture does NOT blank the sign
 
 mqtt:
   enabled: false
