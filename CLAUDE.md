@@ -200,7 +200,10 @@ and the no-hold timing.
 - `validate(doc)` returns a normalized dict (frames with explicit `rows` and
   `delay_ms`, sprites expanded, palette aliases resolved to `.RGA`) or raises
   `FormatError(errors=[{path, message}])`; messages name frame, row and
-  column. Unknown keys are warnings, not errors.
+  column. Unknown keys are warnings, not errors. Stand-in pixel characters
+  (`FALLBACK_CHARS`: `Y`/`y` yellow -> amber, lower-case `r g a`, space,
+  the sign digits `0-3`) are accepted with one warning each when the
+  palette doesn't define them (AIs often write `Y` for yellow).
 - `bake()` draws "over" text layers into the frames with `bitmapfont`
   (approximations of the sign's 5/7/10-high fonts, *not* pixel-exact).
   "area" text is sent as real sign text beside the picture.

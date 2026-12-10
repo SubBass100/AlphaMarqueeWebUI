@@ -31,7 +31,8 @@ def test_custom_palette_maps_to_canonical():
 
 def test_errors_name_frame_row_and_column():
     msgs = errors(doc(frames=[{"rows": ["R...", "..GA"]}, {"rows": ["R..X", "..GA"]}]))
-    assert msgs == ["frames[1].rows[0]: row 0, column 3: character 'X' is not in the palette"]
+    assert msgs == ["frames[1].rows[0]: row 0, column 3: character 'X' is not in the palette "
+                    "(use one of '.' 'R' 'G' 'A')"]
     msgs = errors(doc(frames=[{"rows": ["R..", "..GA"]}]))
     assert "frames[0].rows[0]: row 0 is 3 characters long, expected exactly 4 (the width)" in msgs
     msgs = errors(doc(frames=[{"rows": ["R..."]}]))
@@ -119,14 +120,14 @@ def test_ai_style_bad_file_lists_every_problem():
         "format": "alpha-anim", "version": 1, "kind": "animation", "width": 8, "height": 2,
         "frames": [
             {"delay_ms": 0, "rows": ["RRRRRRRR", "RRRRRRR"]},
-            {"rows": ["rrrrrrrr", "........"]},
+            {"rows": ["WWWWWWWW", "........"]},
         ],
         "colour": "red",
     }
     msgs = errors(bad)
     assert "frames[0].delay_ms: must be between 1 and 60000, got 0" in msgs
     assert "frames[0].rows[1]: row 1 is 7 characters long, expected exactly 8 (the width)" in msgs
-    assert any(m.startswith("frames[1].rows[0]: row 0, column 0: character 'r'") for m in msgs)
+    assert any(m.startswith("frames[1].rows[0]: row 0, column 0: character 'W'") for m in msgs)
 
 
 def test_examples_in_the_spec_are_valid():
@@ -155,3 +156,27 @@ def test_validate_endpoint(tmp_path):
         assert not r["ok"] and r["errors"]
         assert c.post("/api/graphics/validate", content=b"{nope").status_code == 422
         assert c.get("/api/icons").json() == []  # nothing saved
+
+
+def test_yellow_and_other_stand_ins_are_read_with_a_warning():
+    doc = {"format": "alpha-anim", "version": 1, "kind": "icon", "width": 4, "height": 2,
+           "frames": [{"rows": ["YY.r", " 123"]}]}
+    n = gf.validate(doc)
+    assert n["frames"][0]["rows"] == ["AA.R", "..RGA"[1:]]
+    assert any("'Y' (yellow)" in w and "amber" in w for w in n["warnings"])
+    assert len([w for w in n["warnings"] if "'Y'" in w]) == 1  # one warning per character
+
+
+def test_unknown_character_error_lists_the_palette():
+    doc = {"format": "alpha-anim", "version": 1, "kind": "icon", "width": 2, "height": 1,
+           "frames": [{"rows": ["XR"]}]}
+    with pytest.raises(gf.FormatError) as e:
+        gf.validate(doc)
+    assert "use one of '.' 'R' 'G' 'A'" in e.value.errors[0]["message"]
+
+
+def test_custom_palette_wins_over_stand_ins():
+    doc = {"format": "alpha-anim", "version": 1, "kind": "icon", "width": 2, "height": 1,
+           "palette": {"Y": "green", "R": "red"}, "frames": [{"rows": ["YR"]}]}
+    n = gf.validate(doc)
+    assert n["frames"][0]["rows"] == ["GR"] and not any("'Y'" in w for w in n["warnings"])

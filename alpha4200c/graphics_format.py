@@ -23,6 +23,14 @@ COLOR_NAMES = {
     "red": "R", "green": "G", "amber": "A", "orange": "A", "yellow": "A",
 }
 DEFAULT_PALETTE = {".": "off", "R": "red", "G": "green", "A": "amber"}
+# Characters generators often use instead of the palette (Y for yellow, the
+# sign's own digit codes, lower case, spaces). Accepted with a warning when
+# the palette doesn't define them.
+FALLBACK_CHARS = {
+    "Y": "A", "y": "A", "r": "R", "g": "G", "a": "A",
+    " ": ".", "0": ".", "1": "R", "2": "G", "3": "A",
+}
+FALLBACK_NAMES = {"Y": "yellow", "y": "yellow", " ": "space"}
 TEXT_COLORS = {"red", "green", "amber"}
 TOP_KEYS = {
     "format", "version", "kind", "name", "width", "height", "x", "y", "palette", "default_delay_ms",
@@ -34,6 +42,7 @@ TOP_KEYS = {
 class Report:
     errors: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    fallbacks: set = field(default_factory=set)  # stand-in characters already warned about
 
     def err(self, path: str, msg: str) -> None:
         if len(self.errors) < 50:
@@ -90,13 +99,24 @@ def _rows(rep: Report, path: str, rows, pal: dict, width: int | None, height: in
         if width is not None and len(row) != width:
             rep.err(f"{path}[{y}]", f"row {y} is {len(row)} characters long, expected exactly {width} (the width)")
             ok = False
-        bad = [(x, c) for x, c in enumerate(row) if c not in pal]
+        for c in set(row):
+            if c not in pal and c in FALLBACK_CHARS and c not in rep.fallbacks:
+                rep.fallbacks.add(c)
+                target = {".": "off", "R": "red", "G": "green", "A": "amber"}[FALLBACK_CHARS[c]]
+                label = FALLBACK_NAMES.get(c, repr(c))
+                rep.warnings.append(
+                    f"character {c!r} ({label}) is not in the palette; read as {target} "
+                    f"(write {FALLBACK_CHARS[c]!r} instead)"
+                )
+        bad = [(x, c) for x, c in enumerate(row) if c not in pal and c not in FALLBACK_CHARS]
         if bad:
             x, c = bad[0]
             more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
-            rep.err(f"{path}[{y}]", f"row {y}, column {x}: character {c!r} is not in the palette{more}")
+            allowed = " ".join(repr(k) for k in pal)
+            rep.err(f"{path}[{y}]", f"row {y}, column {x}: character {c!r} is not in the palette "
+                                    f"(use one of {allowed}){more}")
             ok = False
-        out.append("".join(pal.get(c, ".") for c in row))
+        out.append("".join(pal.get(c) or FALLBACK_CHARS.get(c, ".") for c in row))
     return out if ok else None
 
 

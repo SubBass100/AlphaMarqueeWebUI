@@ -12,7 +12,10 @@ commas.
 ## The canvas
 
 - Pixels are on (red, green or amber) or off. There are no other colours, no
-  brightness levels and no transparency. "Orange" and "yellow" mean amber.
+  brightness levels and no transparency.
+- **Yellow, orange, gold, white or any other light colour: use amber, which
+  is the letter `A`.** There is no `Y`, `O` or `W` pixel. Write a yellow sun
+  as `A` pixels.
 - The whole sign is **200 pixels wide and 16 high**. Coordinates start at the
   top-left: x grows to the right (0 to 199), y grows downwards (0 to 15).
 - Each pixel is **one character**. With the default palette:
@@ -22,7 +25,10 @@ commas.
   | `.` | off |
   | `R` | red |
   | `G` | green |
-  | `A` | amber |
+  | `A` | amber (also use it for yellow, orange and white) |
+
+  Only these four characters. Not `Y`, not `O`, not `W`, not spaces, not
+  lower case.
 
 - A picture is a list of **rows** (strings), top row first. Every picture has
   **exactly `height` rows**, and every row has **exactly `width`
@@ -172,7 +178,9 @@ written by the sign beside it, played 3 times:
 
 1. `format` is `"alpha-anim"`, `version` is `1`, and `kind` is set.
 2. Every frame has exactly `height` rows of exactly `width` characters.
-3. Only characters from the palette are used (default: `. R G A`).
+3. Only characters from the palette are used (default: `. R G A`). Search
+   your rows for `Y`, `O`, `W`, `B` or spaces: yellow/orange/white are `A`,
+   off is `.`.
 4. An icon is at most 16 × 16 and has one frame.
 5. An animation has 64 frames or fewer (ideally 4–12), and fits on the sign
    (`x + width` ≤ 200, `y + height` ≤ 16).
@@ -184,4 +192,8 @@ written by the sign beside it, played 3 times:
 problem with its location, for example
 `frames[1].rows[0]: row 0, column 3: character 'X' is not in the palette` or
 `frames[0].rows[1]: row 1 is 7 characters long, expected exactly 8 (the width)`.
-Unknown top-level keys are ignored with a warning.
+Unknown top-level keys are ignored with a warning. To be forgiving, a few
+common slips are also accepted with a warning when the palette doesn't define
+them: `Y`/`y` read as amber, lower-case `r` `g` `a` as their colours, a
+space as off, and the sign's own digits `0` `1` `2` `3` as off, red, green,
+amber. Don't rely on this; use the palette.
