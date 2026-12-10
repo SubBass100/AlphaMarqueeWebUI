@@ -241,6 +241,11 @@ and the no-hold timing.
   and in animation responses): fits, errors (pool off, too many frames,
   frame size, TEXT size), warnings (too fast, timing off by >25%), upload
   seconds, pages, cycle seconds.
+- Dashboard tabs: "Messages" and "Icons & animations" (`setTab` in `app.js`;
+  `#messages`/`#graphics` in the URL, saved in the draft as `tab`). On the
+  graphics tab the preview card is sticky and follows the editor being used
+  (`graphicsPreview`): the animation plays live as it is drawn, an icon is
+  shown beside the message text. "Show on sign" saves first, then sends.
 - Dashboard: `static/animbuilder.js` (builder, saved list, preview lines;
   the builder state is in the draft as `animBuilder`), `preview.js`
   `animLine()`/`bakeOver()` (approximate client-side bake for the preview).

@@ -123,6 +123,7 @@ function setIeSize(n) {
 function iconChanged() {
   drawLed($("ie-led"), iconEd.rows(), { pitch: 5 });
   ctx.scheduleDraftSave();
+  ctx.onIconEdit?.();
 }
 
 function setEditing(id, name) {
@@ -187,6 +188,7 @@ async function saveIcon() {
   setEditing(g.id, g.name);
   await loadLibrary();
   ctx.toast(`Icon “${g.name}” saved`);
+  return g;
 }
 
 export function setupIcons() {
@@ -203,6 +205,13 @@ export function setupIcons() {
     bsel.value = "";
   };
   $("ie-save").onclick = () => saveIcon().catch((e) => ctx.toast(e.message, true));
+  $("ie-show").onclick = async (e) => {
+    // saves first: the sign shows saved icons (by id) beside the message text
+    const g = await saveIcon().catch((err) => { ctx.toast(err.message, true); return null; });
+    if (!g) return;
+    const text = $("text1").value.trim() || g.name;
+    ctx.send({ text, icon: String(g.id), icon_size: ieSize() }, e.target);
+  };
   $("ie-new").onclick = () => { iconEd.clear(); $("ie-name").value = ""; setEditing(null); };
   importBox($("ie-io"), {
     kinds: ["icon"],

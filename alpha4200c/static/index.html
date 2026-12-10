@@ -17,6 +17,10 @@
 </header>
 
 <main>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" role="tab" data-tab="messages" aria-selected="true">Messages</button>
+    <button type="button" role="tab" data-tab="graphics" aria-selected="false">Icons &amp; animations</button>
+  </nav>
   <!-- ======================================================= preview -->
   <section class="card preview-card">
     <div class="card-head">
@@ -30,7 +34,7 @@
     <p id="pv-caption" class="muted small">Approximate simulation. Fonts and effects differ slightly on the real sign.</p>
   </section>
 
-  <div class="grid">
+  <div class="grid tab-panel" data-panel="messages">
     <!-- ===================================================== compose -->
     <section class="card">
       <div class="card-head"><h2>Message <span id="draft-status" class="draft-status" role="status" aria-live="polite"></span></h2>
@@ -235,6 +239,7 @@
   </div>
 
   <!-- ======================================================= graphics -->
+  <div class="tab-panel stack hidden" data-panel="graphics">
   <div class="grid graphics-grid">
     <section class="card" id="icons-card">
       <div class="card-head"><h2>Icons <small>pictures beside text</small></h2>
@@ -256,6 +261,7 @@
       <label class="field">Name <input id="ie-name" maxlength="64" placeholder="My icon"></label>
       <div class="actions">
         <button type="button" id="ie-save" class="primary">Save icon</button>
+        <button type="button" id="ie-show" title="Saves the icon, then shows it on the sign beside your message text">Show on sign</button>
         <button type="button" id="ie-new" class="ghost">New</button>
         <span id="ie-editing" class="muted small"></span>
       </div>
@@ -326,6 +332,7 @@
     <div id="ab-io"></div>
     <div id="ab-img"></div>
   </section>
+  </div>
 
   <details class="card" id="packets-details">
     <summary>Packet log</summary>

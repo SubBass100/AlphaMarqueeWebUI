@@ -134,6 +134,7 @@ function syncAll() {
 let reportTimer = null, reportSeq = 0;
 function changed(report = true) {
   ctx.scheduleDraftSave();
+  ctx.onEdit?.();
   if (!report) return;
   clearTimeout(reportTimer);
   reportTimer = setTimeout(checkOnServer, 700);

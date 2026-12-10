@@ -1,4 +1,4 @@
-import { LedMatrix, stateToProgram } from "./preview.js";
+import { LedMatrix, animLine, rasterize, stateToProgram, withIcon } from "./preview.js";
 import * as gfx from "./graphics.js";
 import * as ab from "./animbuilder.js";
 
@@ -81,14 +81,18 @@ async function init() {
   await gfx.setupGraphics({
     api, toast, scheduleDraftSave: () => scheduleDraftSave(),
     onPick: () => onEdit(), onLibrary: () => { updateEditorPreview(); updateSignPreview(true); renderPlaylist(); },
+    onIconEdit: () => graphicsPreview("icon"),
+    send: (req, btn) => send(req, btn),
   });
   await ab.setupAnimations({
     api, toast, cat, scheduleDraftSave: () => scheduleDraftSave(),
     showPreview: (program) => {
       previewSource = "editor";
       document.querySelector("input[name=pvsrc][value=editor]").checked = true;
-      matrix.setProgram(program);
-      $("led").scrollIntoView({ behavior: "smooth", block: "center" });
+      liveGraphic = "anim";
+      lastGraphicKey = "anim";
+      matrix.setProgram(program); // restart from the first frame
+      if (currentTab !== "graphics") $("led").scrollIntoView({ behavior: "smooth", block: "center" });
     },
     addPage: (page) => {
       playlist.push(page);
@@ -97,10 +101,19 @@ async function init() {
     },
     send: (req, btn) => send(req, btn),
     onLibrary: () => { updateSignPreview(true); renderPlaylist(); },
+    onEdit: () => graphicsPreview("anim"),
   });
+  for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setTab(b.dataset.tab);
+  const topbar = document.querySelector(".topbar");
+  const setTopbarH = () => document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
+  new ResizeObserver(setTopbarH).observe(topbar);
 
   bind();
+  // clicking into an editor makes the preview follow it
+  $("ie-canvas").addEventListener("pointerdown", () => graphicsPreview("icon"));
+  $("ab-canvas").addEventListener("pointerdown", () => graphicsPreview("anim"));
   await loadDraft();
+  if (["#messages", "#graphics"].includes(location.hash)) setTab(location.hash.slice(1), { save: false });
   await refreshStatus();
   updateEditorPreview();
   setInterval(refreshStatus, 2000);
@@ -221,12 +234,53 @@ function updateEditorPreview() {
   const req = formRequest($("autolive").checked);
   $("dyn-hint").classList.toggle("hidden", !(hasDyn(req.text) || (req.layout === "double" && hasDyn(req.text2))));
   if (previewSource !== "editor") return;
+  if (currentTab === "graphics") return graphicsPreview();
   const state = requestToState(req);
   // Same frame + only text changed -> keep animation clock (like a STRING update).
   const frame = JSON.stringify({ ...state, lines: undefined, pages: state.pages?.map((p) => ({ ...p, text: undefined })) });
   previewState(state, { keepTime: frame === lastEditorFrame });
   lastEditorFrame = frame;
   $("pv-caption").textContent = "Editor preview (approximate). Fonts and effects differ slightly on the real sign.";
+}
+
+// ------------------------------------------------------------------ tabs + live graphics preview
+let currentTab = "messages";
+let liveGraphic = "anim"; // which editor the graphics-tab preview follows: "anim" | "icon"
+let lastGraphicKey = "";
+
+function setTab(tab, { save = true } = {}) {
+  currentTab = tab === "graphics" ? "graphics" : "messages";
+  for (const b of document.querySelectorAll(".tabs button"))
+    b.setAttribute("aria-selected", String(b.dataset.tab === currentTab));
+  for (const p of document.querySelectorAll(".tab-panel")) p.classList.toggle("hidden", p.dataset.panel !== currentTab);
+  document.body.classList.toggle("tab-graphics", currentTab === "graphics");
+  if (location.hash !== `#${currentTab}`) history.replaceState(null, "", `#${currentTab}`);
+  lastGraphicKey = "";
+  lastEditorFrame = "";
+  if (previewSource === "editor") updateEditorPreview();
+  if (save) scheduleDraftSave();
+}
+
+// The preview follows whatever you are drawing: the animation plays live as
+// you edit it; an icon is shown beside the message text.
+function graphicsPreview(which) {
+  if (which) liveGraphic = which;
+  if (currentTab !== "graphics" || previewSource !== "editor") return;
+  if (liveGraphic === "icon") {
+    const rows = gfx.iconEditorDraft().rows;
+    const text = $("text1").value.trim() ? stripSignTags($("text1").value) : "Sample text";
+    const raster = withIcon(rasterize(text, { color: $("color").value || defaults().color || "amber", font: "7high" }, cat), rows, "left");
+    ++pvSeq;
+    matrix.setProgram([{ lines: [{ raster, mode: "hold", band: "middle" }] }], { keepTime: lastGraphicKey === "icon" });
+    lastGraphicKey = "icon";
+    $("pv-caption").textContent = "Live: the icon you are drawing, beside your message text.";
+  } else {
+    ++pvSeq;
+    matrix.setProgram([{ lines: [animLine(ab.docFromState(), cat)] }], { keepTime: lastGraphicKey === "anim" });
+    lastGraphicKey = "anim";
+    $("pv-caption").textContent = "Live: the animation you are building (approximate timing). " +
+      "Press ▶ Play in preview to restart it, or Show on sign to try it on the real sign.";
+  }
 }
 
 function updateSignPreview(force = false) {
@@ -945,6 +999,7 @@ function collectDraft() {
     iconPicker: gfx.pickerDraft(),
     iconEditor: gfx.iconEditorDraft(),
     animBuilder: ab.builderDraft(),
+    tab: currentTab,
     editingPresetId: editingPreset?.id ?? null,
     editingPageIndex: editingPage ? playlist.indexOf(editingPage) : null,
     saved_at: Date.now(),
@@ -1007,6 +1062,9 @@ function applyDraft(d) {
     gfx.applyPickerDraft(d.iconPicker);
     gfx.applyIconEditorDraft(d.iconEditor);
     ab.applyBuilderDraft(d.animBuilder);
+    // a link to #graphics / #messages wins over the saved tab
+    const hashTab = location.hash.slice(1);
+    setTab(["messages", "graphics"].includes(hashTab) ? hashTab : d.tab, { save: false });
     editingPage = Number.isInteger(d.editingPageIndex) ? playlist[d.editingPageIndex] ?? null : null;
     set("pl-seconds", d.plSeconds);
     if (d.alert) {
