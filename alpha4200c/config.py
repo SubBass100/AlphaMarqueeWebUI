@@ -1,0 +1,119 @@
+"""Configuration: defaults < config.yaml < .env < environment (ALPHA_<SECTION>_<KEY>)."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+log = logging.getLogger(__name__)
+
+
+class SerialConfig(BaseModel):
+    port: str = "/dev/ttyUSB0"
+    baudrate: int = 9600
+    mode: Literal["auto", "serial", "mock"] = "auto"
+    wakeup_nuls: int = Field(5, ge=5, le=64)
+    inter_packet_delay: float = Field(0.15, ge=0)
+    allocate_delay: float = Field(1.5, ge=0)
+    reconnect_interval: float = Field(5.0, gt=0)
+    write_timeout: float = Field(3.0, gt=0)
+
+
+class SignConfig(BaseModel):
+    type_code: str = Field("Z", min_length=1, max_length=1)
+    address: str = Field("00", min_length=2, max_length=2)
+    text_file_size: int = Field(1024, ge=64, le=0xFFFF)
+    string_size: int = Field(64, ge=1, le=125)
+    allocate_on_startup: bool = True
+    restore_on_startup: bool = True
+    startup_message: str = ""
+    default_color: str | None = "amber"
+    default_font: str | None = None
+    default_alert_seconds: int = Field(15, ge=1, le=3600)
+    persist_interval: float = Field(15.0, ge=1)
+
+
+class MqttConfig(BaseModel):
+    enabled: bool = False
+    host: str = "localhost"
+    port: int = 1883
+    username: str | None = None
+    password: str | None = None
+    base_topic: str = "alpha4200c"
+    client_id: str | None = None
+    tls: bool = False
+    keepalive: int = 60
+
+
+class WebConfig(BaseModel):
+    host: str = "0.0.0.0"
+    port: int = 8080
+
+
+class AppConfig(BaseModel):
+    serial: SerialConfig = SerialConfig()
+    sign: SignConfig = SignConfig()
+    mqtt: MqttConfig = MqttConfig()
+    web: WebConfig = WebConfig()
+    data_dir: str = "./data"
+    log_level: str = "INFO"
+
+
+_SECTIONS = ("serial", "sign", "mqtt", "web")
+
+
+def _env_overrides(env: dict[str, str]) -> dict:
+    """Collect ALPHA_<SECTION>_<KEY> and ALPHA_DATA_DIR / ALPHA_LOG_LEVEL."""
+    out: dict = {}
+    for section in _SECTIONS:
+        model = AppConfig.model_fields[section].annotation
+        for field in model.model_fields:  # type: ignore[union-attr]
+            key = f"ALPHA_{section}_{field}".upper()
+            if key in env:
+                val: str | None = env[key]
+                if val == "" and field in ("username", "password", "client_id", "default_font"):
+                    val = None
+                out.setdefault(section, {})[field] = val
+    for field in ("data_dir", "log_level"):
+        key = f"ALPHA_{field}".upper()
+        if key in env:
+            out[field] = env[key]
+    return out
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    merged = dict(base)
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _merge(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def load_config(path: str | os.PathLike | None = None, *, use_env: bool = True) -> AppConfig:
+    if use_env:
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(override=False)
+        except ImportError:  # pragma: no cover
+            pass
+
+    path = path or os.environ.get("ALPHA_CONFIG") or "config.yaml"
+    data: dict = {}
+    p = Path(path)
+    if p.is_file():
+        data = yaml.safe_load(p.read_text()) or {}
+        log.info("loaded config from %s", p)
+    else:
+        log.info("no config file at %s, using defaults + environment", p)
+
+    if use_env:
+        data = _merge(data, _env_overrides(dict(os.environ)))
+    return AppConfig.model_validate(data)

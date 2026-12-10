@@ -1,0 +1,90 @@
+# Alpha 4200C LED Sign Controller
+
+A FastAPI service, web dashboard and MQTT bridge for an Adaptive Micro Systems
+**Alpha 4200C** (200x16 tri-color) on a Raspberry Pi, over an RS-485 adapter at
+`/dev/ttyUSB0`.
+
+Hardware, protocol and design notes are in **[CLAUDE.md](CLAUDE.md)**.
+
+## Install (Raspberry Pi OS)
+
+```bash
+git clone <this repo> ~/alpha4200c && cd ~/alpha4200c
+./scripts/setup_pi.sh --install-service     # .venv + deps + systemd unit
+```
+Open `http://<pi>:8080/`. Edit `config.yaml` and `.env` (MQTT settings), then
+run `sudo systemctl restart alpha4200c`.
+
+Local development, no sign needed:
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+ALPHA_SERIAL_MODE=mock .venv/bin/python -m alpha4200c
+.venv/bin/pytest -q
+```
+
+## REST API
+
+Interactive docs are at `/docs`.
+
+| Method | Path | Body / notes |
+|---|---|---|
+| POST | `/api/display` | `{"text","text2","layout","color","color2","font","mode","special","live","pages"}` |
+| POST | `/api/alert` | `{"text","seconds","color","mode",...}`: override, then restore |
+| DELETE | `/api/alert` | end the alert early |
+| POST | `/api/clear` | blank the display |
+| POST | `/api/reinit` | re-send the memory allocation (E$) and redraw, e.g. after the sign loses power |
+| GET | `/api/status` | what is showing, alert, serial, MQTT, presets |
+| GET | `/api/catalog` | colors, fonts, modes, effects, tags |
+| GET/POST | `/api/presets` | list / create `{"name","description","request":{...}}` |
+| GET/PUT/DELETE | `/api/presets/{id}` | read / update / delete |
+| POST | `/api/presets/{id}/show` | display a preset |
+| GET | `/api/debug/packets` | recent packets (hex + decoded) |
+
+```bash
+# Normal message with an animation
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"text":"Welcome {green}in", "color":"amber", "mode":"rotate"}'
+
+# Zero-flicker live value (first call writes the frame, later calls only the string)
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"text":"21.5C", "live":true, "color":"green"}'
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"text":"21.6C", "live":true}'
+
+# Two lines
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"layout":"double","text":"TEMP 21C","text2":"HUM 40%","color":"amber","color2":"green","font":"7high"}'
+
+# Rotation of several messages
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"pages":[{"text":"OPEN","color":"green","mode":"roll_up"},{"text":"{time}","mode":"hold"}]}'
+
+# 10-second alert, then restore
+curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \
+  -d '{"text":"DOORBELL","seconds":10}'
+```
+
+Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
+`{rainbow}` `{mix}`, fonts `{5high}` `{7high}` `{10high}` `{full}`, plus
+`{flash}`…`{/flash}`, `{wide}`…`{/wide}`, `{speed:1-5}`, `{time}`. Write `{{`
+for a literal `{`.
+
+## MQTT
+
+Set `mqtt.enabled: true` (or `ALPHA_MQTT_ENABLED=true`). The topics use the
+`<base>` prefix (default `alpha4200c`):
+
+| Topic | Payload |
+|---|---|
+| `<base>/text` | plain text, or `/api/display` JSON |
+| `<base>/live` | plain text (zero-flicker, keeps current color/font), or JSON |
+| `<base>/alert` | plain text (default duration), or `/api/alert` JSON |
+| `<base>/clear` | anything |
+| `<base>/preset` | preset id or name |
+| `<base>/status` | *published*, retained JSON state |
+| `<base>/availability` | *published*, `online` / `offline` (LWT) |
+
+```bash
+mosquitto_pub -t alpha4200c/live -m '12:34'
+mosquitto_pub -t alpha4200c/alert -m '{"text":"WASHER DONE","seconds":30,"color":"green"}'
+```

@@ -1,0 +1,366 @@
+"""DisplayManager: what the sign should show, and the minimal packets to get there.
+
+Responsibilities
+- Hold the *base* state (text / live / clear) and an optional *alert* overlay.
+- Zero-flicker live updates: write the TEXT frame (which embeds STRING files)
+  only when its layout/colour/font/mode changes; otherwise send only changed
+  STRING files.
+- Alerts: draw the alert, and on expiry/cancel redraw the base state. Updates
+  that arrive during an alert change the base state without drawing it.
+- Throttled persistence of the base state (SD-card friendly).
+
+All sign writes are enqueued while holding ``self._lock`` so wire order always
+matches state order. Listeners (MQTT) are notified after the lock is released.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from concurrent.futures import Future
+from dataclasses import dataclass
+from typing import Callable
+
+from pydantic import TypeAdapter
+
+from . import protocol
+from .config import SignConfig
+from .models import (
+    AlertRequest,
+    ClearState,
+    DisplayRequest,
+    DisplayState,
+    LiveState,
+    Page,
+    TextState,
+)
+from .sign import STRING_LABELS, AlphaSign
+
+log = logging.getLogger(__name__)
+
+_state_adapter: TypeAdapter = TypeAdapter(DisplayState)
+STATE_KEY = "last_state"
+
+
+@dataclass
+class _Alert:
+    id: str
+    state: TextState
+    started_at: float
+    expires_at: float
+    source: str
+    timer: threading.Timer
+
+
+@dataclass
+class Result:
+    futures: list[Future]
+    deferred: bool = False  # True when an alert is active and the update is queued
+
+
+class DisplayManager:
+    def __init__(self, sign: AlphaSign, cfg: SignConfig, store=None):
+        self.sign = sign
+        self.cfg = cfg
+        self.store = store
+        self._lock = threading.RLock()
+        self.state: DisplayState = ClearState()
+        self.source = "startup"
+        self.updated_at = time.time()
+        self._alert: _Alert | None = None
+        self._frame_on_sign: tuple | None = None
+        self._strings_on_sign: dict[str, str] = {}
+        self._listeners: list[Callable[[], None]] = []
+        self._persist_timer: threading.Timer | None = None
+        self._last_persist = 0.0
+
+    # ------------------------------------------------------------ listeners
+    def add_listener(self, cb: Callable[[], None]) -> None:
+        self._listeners.append(cb)
+
+    def _notify(self) -> None:
+        for cb in list(self._listeners):
+            try:
+                cb()
+            except Exception:  # pragma: no cover
+                log.exception("state listener failed")
+
+    # ------------------------------------------------------------ lifecycle
+    def initialize(self) -> list[Future]:
+        """Allocate sign memory and draw the restored / startup state."""
+        with self._lock:
+            futs: list[Future] = []
+            if self.cfg.allocate_on_startup:
+                futs.append(self._allocate())
+            restored = None
+            if self.cfg.restore_on_startup and self.store is not None:
+                raw = self.store.get(STATE_KEY)
+                if raw:
+                    try:
+                        restored = _state_adapter.validate_python(raw)
+                    except Exception:
+                        log.warning("ignoring unreadable saved state")
+            if restored is not None:
+                self.state, self.source = restored, "restored"
+            elif self.cfg.startup_message:
+                self.state = self._text_state(DisplayRequest(text=self.cfg.startup_message))
+                self.source = "startup"
+            futs += self._render(self.state)
+        self._notify()
+        return futs
+
+    def reinit(self) -> list[Future]:
+        """Re-allocate memory and redraw whatever should be visible now."""
+        with self._lock:
+            futs = [self._allocate()]
+            futs += self._render(self._alert.state if self._alert else self.state)
+        log.info("sign re-initialised")
+        return futs
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if self._alert:
+                self._alert.timer.cancel()
+            if self._persist_timer:
+                self._persist_timer.cancel()
+            self._persist_now()
+
+    def _allocate(self) -> Future:
+        self._frame_on_sign = None
+        self._strings_on_sign = {}
+        return self.sign.allocate()
+
+    # ------------------------------------------------------------ public ops
+    def show(self, req: DisplayRequest, source: str = "api") -> Result:
+        with self._lock:
+            new = self._live_state(req) if req.live else self._text_state(req)
+            self._validate(new)
+            return self._commit(new, source)
+
+    def clear(self, source: str = "api") -> Result:
+        with self._lock:
+            return self._commit(ClearState(), source)
+
+    def restore_state(self, state: DisplayState, source: str = "api") -> Result:
+        with self._lock:
+            self._validate(state)
+            return self._commit(state, source)
+
+    def alert(self, req: AlertRequest, source: str = "api") -> Result:
+        seconds = req.seconds or self.cfg.default_alert_seconds
+        state = self._text_state(req.to_display())
+        with self._lock:
+            self._validate(state)
+            if self._alert:
+                self._alert.timer.cancel()
+            aid = uuid.uuid4().hex
+            timer = threading.Timer(seconds, self._expire_alert, args=(aid,))
+            timer.daemon = True
+            now = time.time()
+            self._alert = _Alert(aid, state, now, now + seconds, source, timer)
+            futs = self._render(state)
+            timer.start()
+        log.info("alert for %ss from %s", seconds, source)
+        self._notify()
+        return Result(futs)
+
+    def cancel_alert(self) -> Result | None:
+        with self._lock:
+            if not self._alert:
+                return None
+            self._alert.timer.cancel()
+            self._alert = None
+            futs = self._render(self.state)
+        self._notify()
+        return Result(futs)
+
+    def _expire_alert(self, aid: str) -> None:
+        with self._lock:
+            if not self._alert or self._alert.id != aid:
+                return
+            self._alert = None
+            self._render(self.state)
+        log.info("alert expired, base state restored")
+        self._notify()
+
+    # ------------------------------------------------------------ snapshot
+    @property
+    def alert_active(self) -> bool:
+        return self._alert is not None
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            alert = None
+            if self._alert:
+                alert = {
+                    "active": True,
+                    "source": self._alert.source,
+                    "started_at": self._alert.started_at,
+                    "expires_at": self._alert.expires_at,
+                    "remaining": max(0.0, round(self._alert.expires_at - time.time(), 1)),
+                    "state": self._alert.state.model_dump(),
+                }
+            effective = self._alert.state if self._alert else self.state
+            return {
+                "showing": effective.model_dump(),
+                "base": self.state.model_dump(),
+                "source": self.source,
+                "updated_at": self.updated_at,
+                "alert": alert,
+                "live_frame_cached": self._frame_on_sign is not None,
+            }
+
+    # ------------------------------------------------------------ state build
+    def _text_state(self, req: DisplayRequest) -> TextState:
+        if req.pages:
+            pages = [p.model_copy(update={"mode": p.mode or "hold"}) for p in req.pages]
+            return TextState(pages=pages)
+        style = dict(font=req.font, mode=req.mode or "hold", special=req.special)
+        if req.layout == "double" or (req.layout is None and req.text2 is not None):
+            return TextState(
+                pages=[
+                    Page(text=req.text or "", color=req.color, position="top", **style),
+                    Page(text=req.text2 or "", color=req.color2 or req.color, position="bottom", **style),
+                ]
+            )
+        return TextState(pages=[Page(text=req.text or "", color=req.color, position="middle", **style)])
+
+    def _live_state(self, req: DisplayRequest) -> LiveState:
+        prev = self.state if isinstance(self.state, LiveState) else None
+        layout = req.layout or (prev.layout if prev else ("double" if req.text2 is not None else "single"))
+        prev_lines = prev.lines if prev else []
+
+        def line(i: int, new: str | None) -> str:
+            if new is not None:
+                return protocol.strip_tags(new)[: self.cfg.string_size]
+            return prev_lines[i] if i < len(prev_lines) else ""
+
+        lines = [line(0, req.text)]
+        if layout == "double":
+            lines.append(line(1, req.text2))
+        mode = req.mode or (prev.mode if prev else "hold")
+        special = req.special if req.mode else (prev.special if prev else None)
+        if mode != "special":
+            special = None
+        return LiveState(
+            layout=layout,
+            lines=lines,
+            color=req.color or (prev.color if prev else self.cfg.default_color),
+            color2=req.color2 or (prev.color2 if prev else None),
+            font=req.font or (prev.font if prev else self.cfg.default_font),
+            mode=mode,
+            special=special,
+        )
+
+    # ------------------------------------------------------------ encoding
+    def _page_segment(self, p: Page) -> str:
+        body = (
+            protocol.color_code(p.color or self.cfg.default_color)
+            + protocol.font_code(p.font or self.cfg.default_font)
+            + (protocol.translate_tags(p.text) or " ")
+        )
+        return protocol.text_segment(body, mode=p.mode or "hold", position=p.position, special=p.special)
+
+    def _live_frame(self, s: LiveState) -> list[str]:
+        font = protocol.font_code(s.font)
+        if s.layout == "single":
+            return [
+                protocol.text_segment(
+                    protocol.color_code(s.color) + font + protocol.call_string(STRING_LABELS[0]),
+                    mode=s.mode,
+                    position="middle",
+                    special=s.special,
+                )
+            ]
+        return [
+            protocol.text_segment(
+                protocol.color_code(c) + font + protocol.call_string(lbl),
+                mode=s.mode,
+                position=pos,
+                special=s.special,
+            )
+            for c, lbl, pos in (
+                (s.color, STRING_LABELS[0], "top"),
+                (s.color2 or s.color, STRING_LABELS[1], "bottom"),
+            )
+        ]
+
+    def _segments(self, state: DisplayState) -> list[str]:
+        if isinstance(state, TextState):
+            return [self._page_segment(p) for p in state.pages]
+        if isinstance(state, LiveState):
+            return self._live_frame(state)
+        return [protocol.text_segment(" ", mode="hold", position="middle")]
+
+    def _validate(self, state: DisplayState) -> None:
+        """Raise ProtocolError before committing anything the sign can't take."""
+        segs = self._segments(state)
+        size = sum(len(s) for s in segs)
+        if size > self.cfg.text_file_size:
+            raise protocol.ProtocolError(
+                f"message is {size} bytes, exceeds text_file_size={self.cfg.text_file_size}"
+            )
+
+    # ------------------------------------------------------------ rendering
+    def _commit(self, new: DisplayState, source: str) -> Result:
+        self.state, self.source, self.updated_at = new, source, time.time()
+        if self._alert:
+            futs, deferred = [], True
+        else:
+            futs, deferred = self._render(new), False
+        self._schedule_persist(immediate=not isinstance(new, LiveState))
+        # notify outside the caller's lock scope is not possible here (RLock is
+        # held by caller); listeners must be non-blocking (paho publish is).
+        self._notify()
+        return Result(futs, deferred)
+
+    def _render(self, state: DisplayState) -> list[Future]:
+        if isinstance(state, LiveState):
+            return self._render_live(state)
+        self._frame_on_sign = None
+        return [self.sign.write_text(self._segments(state))]
+
+    def _render_live(self, s: LiveState) -> list[Future]:
+        futs: list[Future] = []
+        frame_key = (s.layout, s.color, s.color2, s.font, s.mode, s.special)
+        rewrite_frame = frame_key != self._frame_on_sign
+        for label, text in zip(STRING_LABELS, s.lines):
+            if rewrite_frame or self._strings_on_sign.get(label) != text:
+                futs.append(self.sign.write_string(label, text))
+                self._strings_on_sign[label] = text
+        if rewrite_frame:
+            # Strings first so the frame's first paint already shows new text.
+            futs.append(self.sign.write_text(self._live_frame(s)))
+            self._frame_on_sign = frame_key
+        return futs
+
+    # ------------------------------------------------------------ persistence
+    def _schedule_persist(self, immediate: bool) -> None:
+        if self.store is None:
+            return
+        due = time.monotonic() - self._last_persist >= self.cfg.persist_interval
+        if immediate or due:
+            if self._persist_timer:
+                self._persist_timer.cancel()
+                self._persist_timer = None
+            self._persist_now()
+        elif self._persist_timer is None:
+            self._persist_timer = threading.Timer(self.cfg.persist_interval, self._persist_deferred)
+            self._persist_timer.daemon = True
+            self._persist_timer.start()
+
+    def _persist_deferred(self) -> None:
+        with self._lock:
+            self._persist_timer = None
+            self._persist_now()
+
+    def _persist_now(self) -> None:
+        if self.store is None:
+            return
+        try:
+            self.store.set(STATE_KEY, self.state.model_dump())
+            self._last_persist = time.monotonic()
+        except Exception:  # pragma: no cover
+            log.exception("failed to persist display state")

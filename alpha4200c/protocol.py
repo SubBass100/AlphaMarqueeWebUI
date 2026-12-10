@@ -1,0 +1,420 @@
+"""Alpha Sign Communications Protocol: pure helpers, no I/O.
+
+Everything that turns intent into bytes lives here, so it can be tested
+byte-for-byte without a sign attached. The code tables below are the single
+source of truth for the API, tag parser and dashboard (see CLAUDE.md).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+# --------------------------------------------------------------------------
+# Framing bytes
+# --------------------------------------------------------------------------
+NUL = b"\x00"
+SOH = b"\x01"
+STX = b"\x02"
+ETX = b"\x03"
+EOT = b"\x04"
+ESC = "\x1b"
+
+MIN_WAKEUP_NULS = 5
+
+TYPE_ALL_SIGNS = "Z"
+ADDRESS_BROADCAST = "00"
+
+# Command codes
+CMD_WRITE_TEXT = "A"
+CMD_WRITE_SPECIAL = "E"
+CMD_WRITE_STRING = "G"
+
+# Special-function codes (after "E")
+SPECIAL_MEMORY_CONFIG = "$"
+
+# In-text control codes
+CALL_STRING = "\x10"
+CALL_TIME = "\x13"
+NEWLINE = "\x0d"
+NEW_PAGE = "\x0c"
+NO_HOLD_SPEED = "\x09"
+SPEEDS = {1: "\x15", 2: "\x16", 3: "\x17", 4: "\x18", 5: "\x19"}
+FLASH_ON = "\x071"
+FLASH_OFF = "\x070"
+WIDE_ON = "\x12"
+WIDE_OFF = "\x11"
+COLOR_PREFIX = "\x1c"
+FONT_PREFIX = "\x1a"
+
+MAX_STRING_SIZE = 125  # protocol limit for STRING files
+
+# Valid file labels: TEXT/STRING labels are printable 0x20..0x75 except "0"
+# (priority file) and "?" (reserved) for allocation purposes.
+_LABEL_RE = re.compile(r"^[\x21-\x2f\x31-\x3e\x40-\x75]$")
+
+
+# --------------------------------------------------------------------------
+# Code tables (single source of truth)
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ColorDef:
+    code: str
+    label: str
+    css: str  # used by the LED preview
+
+
+@dataclass(frozen=True)
+class FontDef:
+    code: str
+    label: str
+    height: int  # pixel rows, used by the LED preview
+    wide: bool = False
+
+
+@dataclass(frozen=True)
+class ModeDef:
+    code: str
+    label: str
+
+
+COLORS: dict[str, ColorDef] = {
+    "red": ColorDef("1", "Red", "#ff2a14"),
+    "green": ColorDef("2", "Green", "#2bff3a"),
+    "amber": ColorDef("3", "Amber", "#ffa000"),
+    "dimred": ColorDef("4", "Dim red", "#9a1a0c"),
+    "dimgreen": ColorDef("5", "Dim green", "#1a9a24"),
+    "brown": ColorDef("6", "Brown", "#a85a12"),
+    "orange": ColorDef("7", "Orange", "#ff6a00"),
+    "yellow": ColorDef("8", "Yellow", "#ffe21a"),
+    "rainbow": ColorDef("9", "Rainbow 1", "rainbow"),
+    "rainbow2": ColorDef("A", "Rainbow 2", "rainbow2"),
+    "mix": ColorDef("B", "Color mix", "mix"),
+    "autocolor": ColorDef("C", "Autocolor", "#ffa000"),
+}
+
+FONTS: dict[str, FontDef] = {
+    "5high": FontDef("1", "5 high", 5),
+    "5stroke": FontDef("2", "5 stroke", 5),
+    "7high": FontDef("3", "7 high", 7),
+    "7stroke": FontDef("4", "7 stroke", 7),
+    "7fancy": FontDef("5", "7 high fancy", 7),
+    "10high": FontDef("6", "10 high", 10),
+    "7shadow": FontDef("7", "7 shadow", 7),
+    "fullfancy": FontDef("8", "Full height fancy", 16),
+    "full": FontDef("9", "Full height", 16),
+    "7shadowfancy": FontDef(":", "7 shadow fancy", 7),
+    "5wide": FontDef(";", "5 wide", 5, wide=True),
+    "7wide": FontDef("<", "7 wide", 7, wide=True),
+    "7fancywide": FontDef("=", "7 fancy wide", 7, wide=True),
+    "5widestroke": FontDef(">", "5 wide stroke", 5, wide=True),
+}
+
+MODES: dict[str, ModeDef] = {
+    "rotate": ModeDef("a", "Rotate"),
+    "hold": ModeDef("b", "Hold"),
+    "flash": ModeDef("c", "Flash"),
+    "roll_up": ModeDef("e", "Roll up"),
+    "roll_down": ModeDef("f", "Roll down"),
+    "roll_left": ModeDef("g", "Roll left"),
+    "roll_right": ModeDef("h", "Roll right"),
+    "wipe_up": ModeDef("i", "Wipe up"),
+    "wipe_down": ModeDef("j", "Wipe down"),
+    "wipe_left": ModeDef("k", "Wipe left"),
+    "wipe_right": ModeDef("l", "Wipe right"),
+    "scroll": ModeDef("m", "Scroll"),
+    "special": ModeDef("n", "Special effect"),
+    "automode": ModeDef("o", "Automode"),
+    "roll_in": ModeDef("p", "Roll in"),
+    "roll_out": ModeDef("q", "Roll out"),
+    "wipe_in": ModeDef("r", "Wipe in"),
+    "wipe_out": ModeDef("s", "Wipe out"),
+    "compressed_rotate": ModeDef("t", "Compressed rotate"),
+    "explode": ModeDef("u", "Explode"),
+    "clock": ModeDef("v", "Clock"),
+}
+
+SPECIAL_MODES: dict[str, ModeDef] = {
+    "twinkle": ModeDef("0", "Twinkle"),
+    "sparkle": ModeDef("1", "Sparkle"),
+    "snow": ModeDef("2", "Snow"),
+    "interlock": ModeDef("3", "Interlock"),
+    "switch": ModeDef("4", "Switch"),
+    "slide": ModeDef("5", "Slide"),
+    "spray": ModeDef("6", "Spray"),
+    "starburst": ModeDef("7", "Starburst"),
+    "welcome": ModeDef("8", "Welcome"),
+    "slot_machine": ModeDef("9", "Slot machine"),
+    "news_flash": ModeDef("A", "News flash"),
+    "trumpet": ModeDef("B", "Trumpet"),
+    "cycle_colors": ModeDef("C", "Cycle colors"),
+    "thank_you": ModeDef("S", "Thank you"),
+    "no_smoking": ModeDef("U", "No smoking"),
+    "dont_drink_drive": ModeDef("V", "Don't drink & drive"),
+    "running_animal": ModeDef("W", "Running animal"),
+    "fireworks": ModeDef("X", "Fireworks"),
+    "turbo_car": ModeDef("Y", "Turbo car"),
+    "cherry_bomb": ModeDef("Z", "Cherry bomb"),
+}
+
+POSITIONS: dict[str, str] = {
+    "middle": " ",
+    "top": '"',
+    "bottom": "&",
+    "fill": "0",
+    "left": "1",
+    "right": "2",
+}
+
+
+# --------------------------------------------------------------------------
+# Errors
+# --------------------------------------------------------------------------
+class ProtocolError(ValueError):
+    """Raised for invalid names, labels or sizes."""
+
+
+def color_code(name: str | None) -> str:
+    if not name:
+        return ""
+    try:
+        return COLOR_PREFIX + COLORS[name].code
+    except KeyError as exc:
+        raise ProtocolError(f"unknown color {name!r}; valid: {', '.join(COLORS)}") from exc
+
+
+def font_code(name: str | None) -> str:
+    if not name:
+        return ""
+    try:
+        return FONT_PREFIX + FONTS[name].code
+    except KeyError as exc:
+        raise ProtocolError(f"unknown font {name!r}; valid: {', '.join(FONTS)}") from exc
+
+
+def mode_code(name: str, special: str | None = None) -> str:
+    try:
+        code = MODES[name].code
+    except KeyError as exc:
+        raise ProtocolError(f"unknown mode {name!r}; valid: {', '.join(MODES)}") from exc
+    if name == "special":
+        if not special:
+            raise ProtocolError("mode 'special' requires a special effect name")
+        try:
+            code += SPECIAL_MODES[special].code
+        except KeyError as exc:
+            raise ProtocolError(
+                f"unknown special {special!r}; valid: {', '.join(SPECIAL_MODES)}"
+            ) from exc
+    return code
+
+
+def position_code(name: str) -> str:
+    try:
+        return POSITIONS[name]
+    except KeyError as exc:
+        raise ProtocolError(f"unknown position {name!r}; valid: {', '.join(POSITIONS)}") from exc
+
+
+def check_label(label: str) -> str:
+    if not _LABEL_RE.match(label):
+        raise ProtocolError(f"invalid file label {label!r}")
+    return label
+
+
+# --------------------------------------------------------------------------
+# Text sanitising and markup tags
+# --------------------------------------------------------------------------
+def sanitize(text: str) -> str:
+    """Reduce arbitrary user text to printable ASCII (0x20..0x7E).
+
+    Accents are folded (é -> e); anything else non-printable is dropped. This
+    guarantees user input can never inject framing or command bytes.
+    """
+    folded = unicodedata.normalize("NFKD", text)
+    out = []
+    for ch in folded:
+        if ch in "\r\n\t":
+            out.append(" ")
+        elif " " <= ch <= "~":
+            out.append(ch)
+    return "".join(out)
+
+
+_TAG_RE = re.compile(r"\{\{|\{([A-Za-z0-9_/]+)(?::([A-Za-z0-9_]+))?\}")
+
+
+def _tag_code(name: str, arg: str | None) -> str | None:
+    """Return control code for a tag, or None if the tag is unknown."""
+    name = name.lower()
+    if arg is not None:
+        arg = arg.lower()
+        if name == "color" and arg in COLORS:
+            return color_code(arg)
+        if name == "font" and arg in FONTS:
+            return font_code(arg)
+        if name == "speed" and arg.isdigit() and int(arg) in SPEEDS:
+            return SPEEDS[int(arg)]
+        if name == "string":
+            try:
+                return CALL_STRING + check_label(arg.upper() if arg.isalpha() else arg)
+            except ProtocolError:
+                return None
+        return None
+    if name in COLORS:
+        return color_code(name)
+    if name in FONTS:
+        return font_code(name)
+    return {
+        "nohold": NO_HOLD_SPEED,
+        "flash": FLASH_ON,
+        "/flash": FLASH_OFF,
+        "wide": WIDE_ON,
+        "/wide": WIDE_OFF,
+        "nl": NEWLINE,
+        "page": NEW_PAGE,
+        "time": CALL_TIME,
+    }.get(name)
+
+
+def translate_tags(text: str) -> str:
+    """Sanitise user text, then expand ``{tags}`` into Alpha control codes."""
+    clean = sanitize(text)
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group(0) == "{{":
+            return "{"
+        code = _tag_code(m.group(1), m.group(2))
+        return m.group(0) if code is None else code
+
+    return _TAG_RE.sub(repl, clean)
+
+
+def strip_tags(text: str) -> str:
+    """Sanitise and remove known ``{tags}`` (for STRING files, plain ASCII only)."""
+    clean = sanitize(text)
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group(0) == "{{":
+            return "{"
+        return "" if _tag_code(m.group(1), m.group(2)) is not None else m.group(0)
+
+    return _TAG_RE.sub(repl, clean)
+
+
+# --------------------------------------------------------------------------
+# Packet construction
+# --------------------------------------------------------------------------
+def frame(
+    payload: str | bytes,
+    *,
+    type_code: str = TYPE_ALL_SIGNS,
+    address: str = ADDRESS_BROADCAST,
+    wakeup_nuls: int = MIN_WAKEUP_NULS,
+) -> bytes:
+    """Wrap a command payload: NULs, SOH, type, address, STX, payload, EOT."""
+    if isinstance(payload, str):
+        payload = payload.encode("ascii")
+    if len(type_code) != 1:
+        raise ProtocolError("type code must be one character")
+    if len(address) != 2:
+        raise ProtocolError("address must be two characters")
+    return (
+        NUL * max(MIN_WAKEUP_NULS, wakeup_nuls)
+        + SOH
+        + type_code.encode("ascii")
+        + address.encode("ascii")
+        + STX
+        + payload
+        + EOT
+    )
+
+
+@dataclass(frozen=True)
+class FileSpec:
+    label: str
+    kind: str  # "text" | "string"
+    size: int
+
+
+def memory_config(files: list[FileSpec]) -> str:
+    """Build the ``E$`` memory-configuration payload. WIPES all sign files."""
+    parts = [CMD_WRITE_SPECIAL + SPECIAL_MEMORY_CONFIG]
+    for f in files:
+        check_label(f.label)
+        if f.kind == "text":
+            if not 1 <= f.size <= 0xFFFF:
+                raise ProtocolError("text file size out of range")
+            parts.append(f"{f.label}AU{f.size:04X}FF00")
+        elif f.kind == "string":
+            if not 1 <= f.size <= MAX_STRING_SIZE:
+                raise ProtocolError(f"string size must be 1..{MAX_STRING_SIZE}")
+            parts.append(f"{f.label}BL{f.size:04X}0000")
+        else:
+            raise ProtocolError(f"unsupported file kind {f.kind!r}")
+    return "".join(parts)
+
+
+def text_segment(
+    body: str,
+    *,
+    mode: str = "hold",
+    position: str = "middle",
+    special: str | None = None,
+) -> str:
+    """One display segment: ESC + position + mode (+special) + already-encoded body."""
+    return ESC + position_code(position) + mode_code(mode, special) + body
+
+
+def write_text(label: str, segments: list[str]) -> str:
+    """WRITE TEXT payload: ``A`` + label + segments."""
+    return CMD_WRITE_TEXT + check_label(label) + "".join(segments)
+
+
+def write_string(label: str, text: str) -> str:
+    """WRITE STRING payload: ``G`` + label + plain ASCII text."""
+    return CMD_WRITE_STRING + check_label(label) + text
+
+
+def call_string(label: str) -> str:
+    return CALL_STRING + check_label(label)
+
+
+def describe(packet: bytes) -> str:
+    """Human-readable rendering of a packet for logs (control bytes as <XX>)."""
+    names = {0x00: "NUL", 0x01: "SOH", 0x02: "STX", 0x03: "ETX", 0x04: "EOT", 0x1B: "ESC"}
+    out = []
+    nul_run = 0
+    for b in packet:
+        if b == 0 and not out:
+            nul_run += 1
+            continue
+        if nul_run:
+            out.append(f"<NUL x{nul_run}>")
+            nul_run = 0
+        if 0x20 <= b <= 0x7E:
+            out.append(chr(b))
+        else:
+            out.append(f"<{names.get(b, f'{b:02X}')}>")
+    return "".join(out)
+
+
+def catalog() -> dict:
+    """Machine-readable code tables for the API / dashboard."""
+    return {
+        "colors": [{"name": k, "label": v.label, "code": v.code, "css": v.css} for k, v in COLORS.items()],
+        "fonts": [
+            {"name": k, "label": v.label, "code": v.code, "height": v.height, "wide": v.wide}
+            for k, v in FONTS.items()
+        ],
+        "modes": [{"name": k, "label": v.label, "code": v.code} for k, v in MODES.items()],
+        "specials": [{"name": k, "label": v.label, "code": v.code} for k, v in SPECIAL_MODES.items()],
+        "positions": list(POSITIONS),
+        "tags": (
+            [f"{{{c}}}" for c in COLORS]
+            + [f"{{{f}}}" for f in FONTS]
+            + ["{speed:1}", "{speed:5}", "{nohold}", "{flash}", "{/flash}", "{wide}", "{/wide}", "{nl}", "{page}", "{time}"]
+        ),
+        "max_string_size": MAX_STRING_SIZE,
+    }

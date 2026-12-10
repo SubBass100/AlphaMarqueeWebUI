@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alpha 4200C · LED Sign Control</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Alpha 4200C <span class="sub">LED sign control</span></h1>
+  <div class="pills">
+    <span id="pill-serial" class="pill">Serial …</span>
+    <span id="pill-mqtt" class="pill">MQTT …</span>
+    <span id="pill-alert" class="pill alert hidden">Alert</span>
+  </div>
+</header>
+
+<main>
+  <!-- ======================================================= preview -->
+  <section class="card preview-card">
+    <div class="card-head">
+      <h2>Preview <small>200 × 16 tri-color</small></h2>
+      <div class="seg" role="radiogroup" aria-label="Preview source">
+        <label><input type="radio" name="pvsrc" value="editor" checked> Editor</label>
+        <label><input type="radio" name="pvsrc" value="sign"> On sign</label>
+      </div>
+    </div>
+    <div class="bezel"><canvas id="led" aria-label="LED matrix preview"></canvas></div>
+    <p id="pv-caption" class="muted small">Approximate simulation. Fonts and effects differ slightly on the real sign.</p>
+  </section>
+
+  <div class="grid">
+    <!-- ===================================================== compose -->
+    <section class="card">
+      <div class="card-head"><h2>Message</h2>
+        <div class="seg" role="radiogroup" aria-label="Layout">
+          <label><input type="radio" name="layout" value="single" checked> 1 line</label>
+          <label><input type="radio" name="layout" value="double"> 2 lines</label>
+        </div>
+      </div>
+      <form id="compose" autocomplete="off">
+        <label class="field">Line 1
+          <textarea id="text1" rows="2" maxlength="2000" placeholder="Hello {green}world">Hello {green}world</textarea>
+        </label>
+        <label class="field line2 hidden">Line 2
+          <textarea id="text2" rows="2" maxlength="2000" placeholder="Bottom line"></textarea>
+        </label>
+        <div class="tags" id="tags" aria-label="Insert formatting tag"></div>
+        <div class="row">
+          <label class="field">Color <select id="color"></select></label>
+          <label class="field line2 hidden">Color 2 <select id="color2"></select></label>
+          <label class="field">Font <select id="font"></select></label>
+        </div>
+        <div class="row">
+          <label class="field">Transition <select id="mode"></select></label>
+          <label class="field hidden" id="special-wrap">Effect <select id="special"></select></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="btn-send" class="primary" title="WRITE TEXT: restarts animation">Send</button>
+          <button type="button" id="btn-live" title="WRITE STRING: zero-flicker in-place update">Live update</button>
+          <label class="check"><input type="checkbox" id="autolive"> Live while typing</label>
+        </div>
+        <p class="muted small">
+          <b>Send</b> rewrites the text file and restarts the transition.
+          <b>Live update</b> rewrites only the string file in place (no flicker, keeps the animation running).
+          Tags are removed from live text, so color and font come from the dropdowns.
+        </p>
+      </form>
+
+      <h3>Rotation playlist</h3>
+      <ol id="playlist" class="list"></ol>
+      <div class="actions">
+        <button type="button" id="btn-addpage">+ Add current as page</button>
+        <button type="button" id="btn-pvplaylist">Preview</button>
+        <button type="button" id="btn-sendplaylist" class="primary">Send rotation</button>
+        <button type="button" id="btn-clearplaylist" class="ghost">Empty</button>
+      </div>
+    </section>
+
+    <!-- ===================================================== side -->
+    <div class="stack">
+      <section class="card alert-card">
+        <h2>Timed alert</h2>
+        <form id="alert-form" autocomplete="off">
+          <label class="field">Text <input id="a-text" maxlength="2000" value="ATTENTION"></label>
+          <div class="row">
+            <label class="field">Seconds <input id="a-seconds" type="number" min="1" max="3600" value="15"></label>
+            <label class="field">Color <select id="a-color"></select></label>
+            <label class="field">Transition <select id="a-mode"></select></label>
+          </div>
+          <div class="actions">
+            <button type="button" id="btn-alert" class="danger">Trigger alert</button>
+            <button type="button" id="btn-alert-cancel" class="ghost">End alert</button>
+          </div>
+          <p class="muted small">Overrides the sign, then restores what was there before. Updates sent during an alert are shown after it ends.</p>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Presets</h2>
+          <button type="button" id="btn-savepreset" class="small-btn">Save current…</button>
+        </div>
+        <div id="editing" class="editing hidden">
+          Editing <b id="editing-name"></b>
+          <button type="button" id="btn-updatepreset" class="small-btn primary">Update</button>
+          <button type="button" id="btn-canceledit" class="small-btn ghost">Done</button>
+        </div>
+        <ul id="presets" class="list presets"></ul>
+      </section>
+
+      <section class="card">
+        <h2>Sign</h2>
+        <div class="actions">
+          <button type="button" id="btn-clear">Clear display</button>
+          <button type="button" id="btn-reinit" title="Re-send memory allocation (E$) and redraw. Use after the sign loses power.">Re-initialise</button>
+        </div>
+        <dl id="status-dl" class="kv"></dl>
+      </section>
+    </div>
+  </div>
+
+  <details class="card" id="packets-details">
+    <summary>Packet log</summary>
+    <table class="packets"><thead><tr><th>Time</th><th>Label</th><th>Target</th><th>Decoded</th></tr></thead>
+      <tbody id="packets"></tbody></table>
+  </details>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

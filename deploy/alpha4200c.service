@@ -1,0 +1,29 @@
+# systemd unit for the Alpha 4200C sign controller.
+# Template: scripts/setup_pi.sh --install-service replaces @USER@ and @APP_DIR@
+# and installs it to /etc/systemd/system/alpha4200c.service.
+
+[Unit]
+Description=Alpha 4200C LED sign controller (REST + MQTT + Web UI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=dialout
+WorkingDirectory=@APP_DIR@
+EnvironmentFile=-@APP_DIR@/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@APP_DIR@/.venv/bin/python -m alpha4200c --config @APP_DIR@/config.yaml
+Restart=on-failure
+RestartSec=5
+# Give in-flight serial writes and MQTT 'offline' publish time to complete
+TimeoutStopSec=15
+
+# Hardening (the service only needs its data dir and the serial port)
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

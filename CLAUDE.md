@@ -1,0 +1,265 @@
+# CLAUDE.md — Alpha 4200C LED Sign Controller
+
+Notes for future Claude sessions (and humans). Read this before you change the
+serial or protocol code. The hardware facts below were **verified on the real
+device**. Anything marked *(unverified)* comes from the protocol spec and has
+not been checked on this sign yet.
+
+## What this project is
+
+A Python service that drives an **Adaptive Micro Systems Alpha 4200C** LED
+marquee over RS-485 and exposes it through:
+
+- a FastAPI REST API (`/api/...`)
+- a vanilla HTML/CSS/JS dashboard with a 200x16 LED preview (served at `/`)
+- an MQTT bridge (`<base>/text|live|alert|clear|preset` in, `<base>/status` out)
+
+```
+alpha4200c/            Python package
+  protocol.py          pure functions: framing, control codes, tag translation (no I/O)
+  transport.py         SerialLink: THE ONLY code that touches /dev/ttyUSB0 (queue + writer thread)
+  sign.py              AlphaSign: protocol commands -> SerialLink (allocate, write text/string)
+  display.py           DisplayManager: state, zero-flicker live frame, alerts, persistence
+  models.py            pydantic request/state models
+  presets.py           SQLite preset store + key/value store (last state)
+  mqtt_bridge.py       paho-mqtt v2 client
+  api.py               FastAPI app factory + routes + static UI
+  config.py            config.yaml + .env + ALPHA_* env overrides
+  static/              index.html, style.css, app.js, preview.js (LED simulator)
+scripts/setup_pi.sh    creates .venv, installs deps, optional systemd install
+scripts/send_raw.py    CLI for hardware debugging (bypasses the web service)
+deploy/                systemd unit + optional udev rule
+tests/                 pytest (runs without hardware, mock transport)
+```
+
+## Hardware (verified)
+
+| Item | Value |
+|---|---|
+| Host | Raspberry Pi 3, 64-bit Raspberry Pi OS |
+| Adapter | HU-107 FTDI USB-to-RS485, at `/dev/ttyUSB0` |
+| Serial | **9600 baud, 8N1**, no flow control |
+| Sign jack | Bottom RJ12 (6P6C), labelled `RS-485 IN OR RS-232 IN` |
+| Display | Alpha 4200C, 200x16 px, tri-color (red, green, amber), 1-line or 2-line |
+
+Wiring (tested and working):
+
+| RJ12 pin | HU-107 terminal | Signal |
+|---|---|---|
+| 2 | `1` | `T/R+` / `A` |
+| 5 | `2` | `T/R-` / `B` |
+| 1 (optional) | `5` | `GND` |
+
+- The HU-107 switches RS-485 direction by itself. The service **only writes**
+  and never reads the sign back, so treat every write as fire-and-forget. The
+  service cannot tell whether the sign accepted a packet, or whether the sign
+  was power-cycled (which wipes its memory). `POST /api/reinit` allocates the
+  memory again and redraws the current state.
+- The user running the service must be in the `dialout` group.
+- If the device path moves between `ttyUSB0` and `ttyUSB1`, use
+  `deploy/99-alpha-sign.rules` to get a stable `/dev/alpha-sign` symlink.
+
+## Python environment rules (Raspberry Pi OS)
+
+- **Never run `pip install` globally.** Raspberry Pi OS (Bookworm+) enforces
+  PEP 668 and refuses with `externally-managed-environment`. Always use the
+  project `.venv`: `./scripts/setup_pi.sh` creates it, or run
+  `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
+- `python3-serial` is installed via apt system-wide. The venv installs its own
+  `pyserial` from `requirements.txt` (pure Python), so it does not need
+  `--system-site-packages`.
+- `python3-venv` must be installed via apt (the setup script does this).
+
+## Alpha Sign Communications Protocol: what we use
+
+### Packet framing (`protocol.frame`)
+
+```
+NUL x5+  SOH  'Z'  '00'  STX  <command payload>  EOT
+\x00*5   \x01  Z    00   \x02   ...               \x04
+```
+- At least 5 NULs let the sign auto-baud and sync. `serial.wakeup_nuls` can
+  raise this, but never set it below 5.
+- Type `Z` means all sign types. Address `00` means broadcast. Both are
+  configurable (`sign.type_code`, `sign.address`).
+- No checksum is used. The optional ETX + checksum form exists but is not needed.
+
+### Commands used
+
+| Command | Payload | Purpose |
+|---|---|---|
+| Write SPECIAL / memory config | `E$` + entries | Allocate files. **Wipes all sign files.** |
+| Write TEXT | `A` + label + `ESC pos mode` + text ... | Normal message, restarts animation |
+| Write STRING | `G` + label + text | Updates in place, **no animation restart** |
+
+Memory configuration entries (`protocol.memory_config`):
+- TEXT file: `label 'A' 'U' SSSS 'FF00'` (unlocked; start `FF` = always)
+- STRING file: `label 'B' 'L' SSSS '0000'` (locked)
+- `SSSS` = size in bytes as 4 uppercase hex digits. The maximum STRING size is
+  **125 (0x007D)**.
+
+Files allocated at startup (`sign.allocate_on_startup: true`):
+- TEXT `A`: the only text file. It holds normal messages, rotations, alerts,
+  and the live frame. Size `sign.text_file_size` (default 1024).
+- STRING `1`: live line 1 (or the only line). STRING `2`: live line 2.
+  Size `sign.string_size` (default 64, max 125).
+
+The sign silently ignores writes to labels that were not allocated. If text
+stops appearing after a sign power cycle, call `POST /api/reinit`.
+
+### Zero-flicker live updates (`DisplayManager._render_live`)
+
+1. Write TEXT `A` **once**, as a "frame" that holds the position, mode, color
+   and font, and then embeds the string with `\x10` + label:
+   - single line: `AA ESC ' ' 'b' <color><font> \x10 '1'`
+   - two lines: `AA ESC '"' 'b' <c1><f> \x10 '1'  ESC '&' 'b' <c2><f> \x10 '2'`
+2. For every update after that, send only `G1<text>` (and `G2<text>`). The sign
+   swaps characters in place, so there is no flicker and no restart of the
+   scroll or transition.
+3. `DisplayManager` caches the frame it last wrote (`_frame_on_sign`) and the
+   string contents. It rewrites the TEXT frame only when the layout, color,
+   font or mode changes. Unchanged strings are not resent.
+4. Any normal TEXT write, a clear, an alert, or a re-allocate invalidates the
+   cached frame, so the next live update rewrites it first.
+
+Constraints:
+- **STRING files hold printable ASCII only.** Color and font come from the
+  TEXT frame. `{tags}` in live text are removed, not translated.
+- In a live update, an omitted `color`, `font`, `mode` or `layout` field
+  **inherits from the current live frame**. A bare text update is therefore
+  always the zero-flicker path. This is what plain-text MQTT `<base>/live`
+  relies on.
+
+### Display positions (byte after ESC)
+
+`' '` middle/single line, `'"'` top line, `'&'` bottom line, `'0'` fill,
+`'1'` left, `'2'` right. A top segment followed by a bottom segment in the
+same TEXT file is shown at the same time on two-line signs *(behavior
+unverified on this unit)*.
+
+### Control-code tables (single source of truth: `protocol.py`)
+
+UI dropdowns, tag parsing, and the preview metadata (`GET /api/catalog`) all
+come from the `COLORS`, `FONTS`, `MODES` and `SPECIAL_MODES` dictionaries in
+`protocol.py`. To fix a code, edit it there, nowhere else.
+
+**Discrepancies between the original project brief and the published spec.**
+The code follows the spec. Check each one on the sign and update `protocol.py`
+if the hardware disagrees:
+
+| Brief said | Spec / this code | Notes |
+|---|---|---|
+| `\x1c8` = Rainbow | `\x1c8` = **Yellow**, `\x1c9` = Rainbow 1, `\x1cA` = Rainbow 2 | `rainbow` -> `\x1c9` |
+| `\x1a6` = 16-high full height | `\x1a6` = **10-high std**, `\x1a9` = full height std, `\x1a8` = full height fancy | `full` -> `\x1a9`, `10high` -> `\x1a6` |
+| `\x1b o` = Compressed Rotate | `o` = **Automode**, `t` = Compressed Rotate | `compressed_rotate` -> `t`, `automode` -> `o` |
+
+Colors (`\x1c` + code): `1` red, `2` green, `3` amber, `4` dim red, `5` dim
+green, `6` brown, `7` orange, `8` yellow, `9` rainbow1, `A` rainbow2, `B` color
+mix, `C` autocolor. On a tri-color sign, yellow, orange and brown are red/green
+mixes.
+
+Fonts (`\x1a` + code): `1` 5-high, `2` 5 stroke, `3` 7-high, `4` 7 stroke,
+`5` 7 fancy, `6` 10-high, `7` 7 shadow, `8` full fancy, `9` full std,
+`:` 7 shadow fancy, `;` 5 wide, `<` 7 wide, `=` 7 fancy wide, `>` 5 wide stroke.
+In a two-line layout, use 7-high or smaller fonts.
+
+Modes (after `ESC pos`): `a` rotate, `b` hold, `c` flash, `e` roll up,
+`f` roll down, `g` roll left, `h` roll right, `i`/`j`/`k`/`l` wipe
+up/down/left/right, `m` scroll, `o` automode, `p` roll in, `q` roll out,
+`r` wipe in, `s` wipe out, `t` compressed rotate, `u` explode, `v` clock,
+`n`+X special (`0` twinkle, `1` sparkle, `2` snow, `3` interlock, `4` switch,
+`5` slide, `6` spray, `7` starburst, `8` welcome, `9` slot machine, ...).
+
+Other in-text codes: `\x0d` newline, `\x0c` new page, `\x13` call time,
+`\x10X` call string X, `\x15`..`\x19` speed 1-5, `\x09` no-hold,
+`\x071`/`\x070` flash chars on/off, `\x12`/`\x11` wide on/off.
+
+### User markup tags (`protocol.translate_tags`)
+
+User text never carries raw control bytes. `protocol.sanitize` drops every byte
+outside printable ASCII, which prevents injecting `E$` or other packets.
+Formatting goes through `{tags}`: `{red}` `{green}` `{amber}` `{yellow}`
+`{orange}` `{rainbow}` `{mix}` ..., fonts `{7high}` or `{font:7high}`,
+`{speed:1-5}`, `{nohold}`, `{flash}`/`{/flash}`, `{wide}`/`{/wide}`, `{nl}`,
+`{page}`, `{time}`. Write `{{` for a literal `{`. Unknown tags stay as literal
+text.
+
+## Serial concurrency (`transport.SerialLink`)
+
+- **Exactly one writer thread** owns the port. Everything (REST handlers, MQTT
+  callbacks, alert timers) goes through `SerialLink.submit()`, which puts the
+  packet on a `queue.Queue` and returns a `concurrent.futures.Future`. Never
+  open the port anywhere else, and never write to it outside this thread.
+- `DisplayManager` enqueues while holding its own `RLock`, so packet order on
+  the wire matches the order of state changes.
+- Pacing: `serial.inter_packet_delay` (default 0.15 s) after every packet;
+  `serial.allocate_delay` (default 1.5 s) after `E$`. The sign drops packets
+  that arrive too fast.
+- `serial.mode`:
+  - `auto` (default): use the real port if it opens; if not, use **mock**
+    (packets logged, nothing sent) and retry every `reconnect_interval`. When
+    the real port comes back, the `on_reconnect` callback allocates memory
+    again and redraws the state.
+  - `serial`: real port only. Writes fail while it is missing.
+  - `mock`: never touch hardware. Use this for local development.
+- Recent packets (hex + decoded) are in `GET /api/debug/packets` and in the
+  dashboard's "Packet log".
+
+## Alerts
+
+`POST /api/alert` (or MQTT `<base>/alert`) shows a high-priority message for N
+seconds, then redraws the base state. While an alert is active, normal and live
+updates **change the saved base state but are not drawn**. They appear when the
+alert ends. A new alert replaces the current one and restarts its timer.
+`DELETE /api/alert` ends the alert early. Alerts are redrawn by the app; the
+sign's priority TEXT file (`0`) is not used.
+
+## Local development workflow
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+cp config.example.yaml config.yaml          # set serial.mode: mock on a laptop
+ALPHA_SERIAL_MODE=mock .venv/bin/python -m alpha4200c   # http://localhost:8080
+.venv/bin/pytest -q                          # no hardware needed
+```
+
+Hardware smoke test on the Pi, with the service stopped
+(`sudo systemctl stop alpha4200c`) so nothing else holds the port:
+```bash
+.venv/bin/python scripts/send_raw.py --text "{green}HELLO"
+.venv/bin/python scripts/send_raw.py --live "12:34"        # alloc + frame + string
+```
+
+Config precedence: built-in defaults < `config.yaml` (or `$ALPHA_CONFIG`) <
+`.env` < real environment. Every setting can be overridden with
+`ALPHA_<SECTION>_<KEY>`, e.g. `ALPHA_SERIAL_PORT`, `ALPHA_MQTT_HOST`,
+`ALPHA_MQTT_ENABLED=true`, `ALPHA_WEB_PORT`. Top-level keys use
+`ALPHA_DATA_DIR` and `ALPHA_LOG_LEVEL`.
+
+## Deployment
+
+```bash
+./scripts/setup_pi.sh                    # venv + deps + config + dialout group
+./scripts/setup_pi.sh --install-service  # also installs and enables alpha4200c.service
+journalctl -u alpha4200c -f
+```
+The unit file is a template (`@USER@`, `@APP_DIR@`) that the setup script fills in.
+
+## Conventions and gotchas
+
+- Keep `protocol.py` pure (no I/O) and covered by `tests/test_protocol.py`.
+  Byte-exact tests are the only safety net while the sign is out of reach.
+- `E$` erases everything on the sign. Send it only at startup, on reinit, or
+  after the port reconnects.
+- Text files are limited to `sign.text_file_size` bytes of payload.
+  Oversized requests are rejected with 422 instead of being cut short.
+- Live STRING text is truncated to `sign.string_size` characters.
+- The MQTT `status` topic is published retained. The `availability` topic uses
+  LWT `online`/`offline`.
+- The SD card wears out: live-state persistence is throttled
+  (`sign.persist_interval`, default 15 s). Do not write to SQLite on every
+  live update.
+- The dashboard has no build step. Keep it as plain ES modules in
+  `alpha4200c/static/`.
+- The API has no authentication. Bind to the LAN only, or put a reverse proxy
+  in front if the service is ever exposed.

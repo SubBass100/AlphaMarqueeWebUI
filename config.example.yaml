@@ -1,0 +1,43 @@
+# Alpha 4200C controller configuration.
+# Copy to config.yaml. Any key can be overridden by an environment variable
+# ALPHA_<SECTION>_<KEY> (e.g. ALPHA_MQTT_HOST), including via .env.
+
+serial:
+  port: /dev/ttyUSB0          # HU-107 FTDI USB-RS485 (or /dev/alpha-sign with the udev rule)
+  baudrate: 9600              # 8N1 is fixed in code
+  mode: auto                  # auto = real port, falls back to mock if absent | serial | mock
+  wakeup_nuls: 5              # NUL bytes before SOH (min 5)
+  inter_packet_delay: 0.15    # seconds to wait after each packet
+  allocate_delay: 1.5         # seconds to wait after the E$ memory configuration
+  reconnect_interval: 5       # seconds between reopen attempts while the port is missing
+
+sign:
+  type_code: Z                # Z = all sign types
+  address: "00"               # 00 = broadcast (quote it!)
+  text_file_size: 1024        # bytes reserved for TEXT file A
+  string_size: 64             # chars per live STRING file (max 125)
+  allocate_on_startup: true   # send E$ at boot (wipes sign memory)
+  restore_on_startup: true    # redraw the last message after a restart
+  startup_message: ""         # shown on first boot when there is nothing to restore
+  default_color: amber        # red | green | amber | yellow | orange | rainbow | ... (null = sign default)
+  default_font: null          # 5high | 7high | 10high | full | ... (null = sign default)
+  default_alert_seconds: 15
+  persist_interval: 15        # min seconds between SQLite writes for live updates
+
+mqtt:
+  enabled: false
+  host: localhost
+  port: 1883
+  username: null
+  password: null              # prefer ALPHA_MQTT_PASSWORD in .env
+  base_topic: alpha4200c      # subscribes <base>/text|live|alert|clear|preset, publishes <base>/status
+  client_id: null             # default: alpha4200c-<hostname>
+  tls: false
+  keepalive: 60
+
+web:
+  host: 0.0.0.0
+  port: 8080
+
+data_dir: ./data              # SQLite database (presets + last state)
+log_level: INFO

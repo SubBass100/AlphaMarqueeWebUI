@@ -1,0 +1,6 @@
+# Optional: stable /dev/alpha-sign symlink for the HU-107 FTDI adapter.
+# Find your adapter's serial with:  udevadm info -a -n /dev/ttyUSB0 | grep -m1 serial
+# Then install:  sudo cp deploy/99-alpha-sign.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# and set serial.port: /dev/alpha-sign
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="alpha-sign", GROUP="dialout", MODE="0660"
+# To pin a specific adapter, add e.g.:  ATTRS{serial}=="A10K1234",
