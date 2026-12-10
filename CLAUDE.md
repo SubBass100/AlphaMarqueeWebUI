@@ -178,6 +178,22 @@ container). Byte-exact tests: `tests/test_pictures_protocol.py`.
   `preview.js` `withIcon()` draws icons in the simulator. Picker values and
   the icon editor are part of the autosaved draft.
 
+### `alpha-anim` JSON format (`graphics_format.py`, `bitmapfont.py`)
+
+- Spec for users/AIs: `docs/animation-format.md`. Keep it and
+  `graphics_format.validate` in step (`tests/test_format.py` checks every
+  example in the doc validates).
+- `validate(doc)` returns a normalized dict (frames with explicit `rows` and
+  `delay_ms`, sprites expanded, palette aliases resolved to `.RGA`) or raises
+  `FormatError(errors=[{path, message}])`; messages name frame, row and
+  column. Unknown keys are warnings, not errors.
+- `bake()` draws "over" text layers into the frames with `bitmapfont`
+  (approximations of the sign's 5/7/10-high fonts, *not* pixel-exact).
+  "area" text is sent as real sign text beside the picture.
+- `POST /api/graphics/validate` returns `{ok, errors, warnings, normalized,
+  stats, preview}` and never saves. The dashboard's `importBox()`
+  (`graphics.js`) uses it for file import and pasted JSON.
+
 ### Zero-flicker live updates (`DisplayManager._render_live`)
 
 1. Write TEXT `A` **once**, as a "frame" that holds the position, mode, color

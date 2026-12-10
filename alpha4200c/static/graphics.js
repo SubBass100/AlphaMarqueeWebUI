@@ -204,6 +204,11 @@ export function setupIcons() {
   };
   $("ie-save").onclick = () => saveIcon().catch((e) => ctx.toast(e.message, true));
   $("ie-new").onclick = () => { iconEd.clear(); $("ie-name").value = ""; setEditing(null); };
+  importBox($("ie-io"), {
+    kinds: ["icon"],
+    onLoad: loadIconResult,
+    onExport: () => { const n = $("ie-name").value.trim() || "icon"; exportJson(iconDoc(n, iconEd.rows()), n); },
+  });
   iconChanged();
 }
 
@@ -236,6 +241,70 @@ export function exportJson(doc, name) {
   a.download = `${(name || doc.kind).replace(/[^\w.-]+/g, "_")}.alpha-anim.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Import box: file picker + paste area, validated by the server
+// (POST /api/graphics/validate saves nothing). onLoad(result) gets
+// {normalized, preview, stats, warnings} for a document of an accepted kind.
+export function importBox(host, { kinds, onLoad, onExport }) {
+  host.classList.add("io-box");
+  host.innerHTML = `
+    <div class="row">
+      <button type="button" class="small-btn ghost io-export">Export JSON</button>
+      <label class="btn small-btn io-file-btn" style="background:transparent">Import file<input type="file" accept=".json,application/json" hidden></label>
+      <button type="button" class="small-btn ghost io-toggle">Paste JSON…</button>
+    </div>
+    <div class="io-paste" hidden>
+      <textarea rows="6" spellcheck="false" placeholder='{"format": "alpha-anim", "version": 1, ...}  (see docs/animation-format.md)'></textarea>
+      <div class="row"><button type="button" class="small-btn io-load">Check &amp; load</button></div>
+    </div>
+    <ul class="io-errors"></ul>`;
+  const q = (s) => host.querySelector(s);
+  const errs = q(".io-errors");
+  const show = (items, cls) => {
+    errs.innerHTML = "";
+    for (const it of items) {
+      const li = document.createElement("li");
+      li.className = cls;
+      const msg = it.message || String(it);
+      li.textContent = it.path && !msg.startsWith(it.path) ? `${it.path}: ${msg}` : msg;
+      errs.append(li);
+    }
+  };
+  async function check(text) {
+    let doc;
+    try { doc = JSON.parse(text); } catch (e) { show([{ message: `Not valid JSON: ${e.message}` }], "err"); return; }
+    let r;
+    try { r = await ctx.api("POST", "/api/graphics/validate", doc); } catch (e) { show([{ message: e.message }], "err"); return; }
+    if (!r.ok) { show(r.errors, "err"); return; }
+    if (!kinds.includes(r.normalized.kind)) {
+      show([{ message: `This is an ${r.normalized.kind}; load it in the ${r.normalized.kind} editor instead.` }], "err");
+      return;
+    }
+    show(r.warnings || [], "warn");
+    onLoad(r);
+    ctx.toast(`Loaded ${r.normalized.kind}${r.normalized.name ? ` “${r.normalized.name}”` : ""}`);
+  }
+  q(".io-export").onclick = onExport;
+  q(".io-toggle").onclick = () => { q(".io-paste").hidden = !q(".io-paste").hidden; };
+  q(".io-load").onclick = () => check(q("textarea").value);
+  const file = q("input[type=file]");
+  file.onchange = async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (f) check(await f.text());
+  };
+  return { check };
+}
+
+function loadIconResult(r) {
+  const n = r.normalized;
+  const rows = n.frames[0].rows;
+  const sz = [16, 8, 7].includes(n.width) && n.width === n.height ? n.width : 16;
+  setIeSize(sz);
+  iconEd.setRows(resize(rows, sz, sz));
+  if (n.name) $("ie-name").value = n.name;
+  setEditing(null);
 }
 
 // ------------------------------------------------------------------ setup

@@ -21,6 +21,7 @@ from . import __version__, protocol
 from .config import AppConfig, load_config
 from .display import DisplayManager, Result
 from .dynamic import TOKEN_NAMES, Resolver
+from . import graphics_format
 from .graphics import GraphicsLibrary
 from .models import AlertRequest, DisplayRequest, IconIn, Preset, PresetIn
 from .mqtt_bridge import MqttBridge
@@ -306,6 +307,38 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     @app.post("/api/clear")
     async def clear():
         return await _respond(svc.manager.clear(source="api"))
+
+    # ------------------------------------------------------------ alpha-anim format
+    async def _json_body(request: Request, limit: int = 4 * 1024 * 1024):
+        raw = await request.body()
+        if len(raw) > limit:
+            raise HTTPException(413, "document too large")
+        try:
+            return json.loads(raw or b"null")
+        except json.JSONDecodeError as exc:
+            raise HTTPException(422, f"not valid JSON: {exc}") from exc
+
+    def _validated(doc) -> dict:
+        """alpha-anim document -> validation report with a baked preview."""
+        try:
+            norm = graphics_format.validate(doc)
+        except graphics_format.FormatError as exc:
+            return {"ok": False, "errors": exc.errors, "warnings": []}
+        warnings = norm.pop("warnings", [])
+        st = graphics_format.stats(norm, svc.cfg.serial.baudrate, svc.cfg.serial.wakeup_nuls)
+        return {
+            "ok": True, "errors": [], "warnings": warnings, "normalized": norm, "stats": st,
+            "preview": {
+                "width": norm["width"], "height": norm["height"], "x": norm["x"], "y": norm["y"],
+                "frames": graphics_format.bake(norm), "delays": [f["delay_ms"] for f in norm["frames"]],
+                "area_text": graphics_format.area_text(norm),
+            },
+        }
+
+    @app.post("/api/graphics/validate")
+    async def validate_graphic(request: Request):
+        """Check an alpha-anim document (docs/animation-format.md). Saves nothing."""
+        return _validated(await _json_body(request))
 
     # ------------------------------------------------------------ icons
     @app.get("/api/icons/builtin")

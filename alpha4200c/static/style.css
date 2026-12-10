@@ -182,3 +182,12 @@ summary { cursor: pointer; font-weight: 600; }
 .ie-canvas-wrap canvas, .ae-canvas-wrap canvas { display: block; cursor: crosshair; border-radius: 4px; }
 .ie-side { display: flex; flex-direction: column; gap: 6px; flex: 1 1 160px; }
 .icon-list li canvas { flex: none; border-radius: 3px; }
+
+/* alpha-anim import/export box */
+.io-box { margin: 8px 0; }
+.io-box .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.io-file-btn { cursor: pointer; display: inline-block; }
+.io-paste textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; margin: 6px 0; box-sizing: border-box; }
+.io-errors { list-style: none; padding: 0; margin: 4px 0; font-size: 12px; max-height: 140px; overflow: auto; }
+.io-errors li.err { color: #ff7b7b; }
+.io-errors li.warn { color: #e0b050; }

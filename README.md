@@ -56,6 +56,7 @@ Interactive docs are at `/docs`.
 | GET | `/api/icons/builtin` | built-in icons (16x16, 8x8, 7x7 pixel rows) |
 | GET/POST | `/api/icons` | list / create `{"name","rows":["..RR..", ...]}` (max 16x16) |
 | GET/PUT/DELETE | `/api/icons/{id}` | read / update / delete |
+| POST | `/api/graphics/validate` | check an `alpha-anim` JSON document; returns errors (with frame/row/column), warnings, stats and a preview. Saves nothing |
 
 ```bash
 # Normal message with an animation
@@ -97,6 +98,14 @@ Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
 `{rainbow}` `{mix}`, fonts `{5high}` `{7high}` `{10high}` `{full}`, plus
 `{flash}`…`{/flash}`, `{wide}`…`{/wide}`, `{speed:1-5}`, `{time}`. Write `{{`
 for a literal `{`.
+
+## Graphics files (`alpha-anim` JSON)
+
+Icons and animations can be exported and imported as `alpha-anim` v1 JSON
+(Export / Import file / Paste JSON in the editors). The format is described in
+[`docs/animation-format.md`](docs/animation-format.md), which is written so
+another AI can produce valid files from that page alone. Paste the result
+into the editor; errors name the frame, row and column.
 
 ## Dynamic content (countdowns, date, weather)
 
