@@ -116,6 +116,15 @@
       </form>
 
       <h3>Rotation playlist</h3>
+      <div class="pl-default">
+        <label for="pl-seconds">Seconds per page</label>
+        <input id="pl-seconds" type="number" min="1" max="3600" step="1" placeholder="auto" aria-describedby="pl-help">
+        <button type="button" id="btn-pl-applyall" class="small-btn">Apply to all</button>
+      </div>
+      <p id="pl-help" class="muted small pl-help">
+        Used for pages you add, and editable on each page below. Leave a page blank to use the sign's own
+        timing. If any page has seconds set, the Pi switches the pages on that exact schedule.
+      </p>
       <ol id="playlist" class="list"></ol>
       <div class="actions">
         <button type="button" id="btn-addpage">+ Add current as page</button>

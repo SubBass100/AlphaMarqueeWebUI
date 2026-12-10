@@ -75,6 +75,11 @@ class DisplayManager:
         self._frame_on_sign: tuple | None = None
         self._strings_on_sign: dict[str, str] = {}
         self._text_on_sign: list[str] | None = None  # segments last written to TEXT A
+        # Pi-timed rotation (pages with `duration`)
+        self._rot_state: TextState | None = None
+        self._rot_index = 0
+        self._rot_timer: threading.Timer | None = None
+        self._rot_next_at = 0.0
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
         self._listeners: list[Callable[[], None]] = []
@@ -152,6 +157,7 @@ class DisplayManager:
     def shutdown(self) -> None:
         self._ticker_stop.set()
         with self._lock:
+            self._stop_rotation()
             if self._alert:
                 self._alert.timer.cancel()
             if self._persist_timer:
@@ -244,6 +250,7 @@ class DisplayManager:
                 "updated_at": self.updated_at,
                 "alert": alert,
                 "live_frame_cached": self._frame_on_sign is not None,
+                "rotation": self._rotation_info(),
             }
 
     def _is_dynamic(self, state: DisplayState) -> bool:
@@ -371,14 +378,87 @@ class DisplayManager:
 
     def _render(self, state: DisplayState, force: bool = True) -> list[Future]:
         """force=False (dynamic ticker): skip the TEXT write if nothing changed."""
+        if isinstance(state, TextState) and self._is_timed(state):
+            return self._render_rotation(state, force)
+        if state is not self._rot_state:
+            self._stop_rotation()
         if isinstance(state, LiveState):
             return self._render_live(state)
-        segments = self._segments(state)
+        return self._write_segments(self._segments(state), force)
+
+    def _write_segments(self, segments: list[str], force: bool) -> list[Future]:
         if not force and segments == self._text_on_sign:
             return []
         self._frame_on_sign = None
         self._text_on_sign = segments
         return [self.sign.write_text(segments)]
+
+    # ------------------------------------------------------------ timed rotation
+    @staticmethod
+    def _is_timed(state: TextState) -> bool:
+        return len(state.pages) > 1 and any(p.duration for p in state.pages)
+
+    def _steps(self, state: TextState) -> list[tuple[list[Page], float]]:
+        """Group pages into screens (a top+bottom pair shows together) with seconds."""
+        steps: list[tuple[list[Page], float]] = []
+        pages, i = state.pages, 0
+        while i < len(pages):
+            group = [pages[i]]
+            if pages[i].position == "top" and i + 1 < len(pages) and pages[i + 1].position == "bottom":
+                group.append(pages[i + 1])
+            durations = [p.duration for p in group if p.duration]
+            steps.append((group, max(durations) if durations else self.cfg.rotation_default_seconds))
+            i += len(group)
+        return steps
+
+    def _render_rotation(self, state: TextState, force: bool) -> list[Future]:
+        steps = self._steps(state)
+        if state is not self._rot_state:
+            self._stop_rotation()
+            self._rot_state, self._rot_index = state, 0
+        elif not force:
+            # dynamic ticker: refresh the current screen only if its text changed
+            group, _ = steps[self._rot_index % len(steps)]
+            return self._write_segments([self._page_segment(p) for p in group], force=False)
+        self._rot_index %= len(steps)
+        return self._show_step(steps)
+
+    def _show_step(self, steps) -> list[Future]:
+        group, seconds = steps[self._rot_index]
+        futs = self._write_segments([self._page_segment(p) for p in group], force=True)
+        if self._rot_timer:
+            self._rot_timer.cancel()
+        state = self._rot_state
+        self._rot_timer = threading.Timer(seconds, self._advance_rotation, args=(state,))
+        self._rot_timer.daemon = True
+        self._rot_next_at = time.time() + seconds
+        self._rot_timer.start()
+        return futs
+
+    def _advance_rotation(self, state: TextState) -> None:
+        with self._lock:
+            if state is not self._rot_state or self._alert:
+                return
+            steps = self._steps(state)
+            self._rot_index = (self._rot_index + 1) % len(steps)
+            self._show_step(steps)
+        self._notify()
+
+    def _stop_rotation(self) -> None:
+        if self._rot_timer:
+            self._rot_timer.cancel()
+        self._rot_timer, self._rot_state, self._rot_index = None, None, 0
+
+    def _rotation_info(self) -> dict | None:
+        if self._rot_state is None:
+            return None
+        steps = self._steps(self._rot_state)
+        return {
+            "index": self._rot_index,
+            "count": len(steps),
+            "seconds": steps[self._rot_index][1],
+            "next_in": max(0.0, round(self._rot_next_at - time.time(), 1)),
+        }
 
     def _live_lines(self, s: LiveState) -> list[str]:
         return [protocol.strip_tags(self.resolver.resolve(line))[: self.cfg.string_size] for line in s.lines]

@@ -37,6 +37,7 @@ class SignConfig(BaseModel):
     default_alert_seconds: int = Field(15, ge=1, le=3600)
     persist_interval: float = Field(15.0, ge=1)
     dynamic_refresh_seconds: float = Field(20.0, ge=1)
+    rotation_default_seconds: float = Field(5.0, ge=1, le=3600)
 
 
 class MqttConfig(BaseModel):

@@ -110,9 +110,16 @@ export function stateToProgram(state, cat, defaults = {}) {
       band: pg.position === "top" ? "top" : pg.position === "bottom" ? "bottom" : "middle",
     });
     if (p.position === "top" && pages[i + 1]?.position === "bottom") {
-      screens.push({ lines: [line(p), line(pages[i + 1])] });
+      const secs = Math.max(p.duration || 0, pages[i + 1].duration || 0);
+      screens.push({ lines: [line(p), line(pages[i + 1])], duration: secs || null });
       i++;
-    } else screens.push({ lines: [line(p)] });
+    } else screens.push({ lines: [line(p)], duration: p.duration || null });
+  }
+  // Pi-timed rotation: once any page sets seconds, untimed pages use the server default
+  if (screens.length > 1 && screens.some((s) => s.duration)) {
+    for (const s of screens) s.duration ||= defaults.rotationSeconds || 5;
+  } else {
+    for (const s of screens) s.duration = null;
   }
   return screens.length ? screens : [{ lines: [] }];
 }
@@ -242,7 +249,8 @@ export class LedMatrix {
   _frame(now) {
     this.fb.fill(null);
     const prog = this.program;
-    const durations = prog.map((s) => Math.max(1500, ...s.lines.map(lineDuration)));
+    const durations = prog.map((s) =>
+      s.duration ? s.duration * 1000 : Math.max(1500, ...s.lines.map(lineDuration)));
     const total = durations.reduce((a, b) => a + b, 0);
     let t = (now - this.t0) % total;
     let idx = 0;

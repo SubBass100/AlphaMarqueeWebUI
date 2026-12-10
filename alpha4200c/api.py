@@ -56,6 +56,7 @@ class Services:
                 "default_alert_seconds": self.cfg.sign.default_alert_seconds,
                 "default_color": self.cfg.sign.default_color,
                 "default_font": self.cfg.sign.default_font,
+                "rotation_default_seconds": self.cfg.sign.rotation_default_seconds,
             },
         }
 

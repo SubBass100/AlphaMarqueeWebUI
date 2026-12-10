@@ -59,6 +59,10 @@ curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
   -d '{"pages":[{"text":"OPEN","color":"green","mode":"roll_up"},{"text":"{time}","mode":"hold"}]}'
 
+# Timed rotation: the Pi switches pages after exactly `duration` seconds
+curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
+  -d '{"pages":[{"text":"OPEN","color":"green","duration":10},{"text":"Coffee $2","duration":5}]}'
+
 # 10-second alert, then restore
 curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \
   -d '{"text":"DOORBELL","seconds":10}'

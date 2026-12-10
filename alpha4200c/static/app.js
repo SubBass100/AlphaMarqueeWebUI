@@ -157,7 +157,11 @@ function requestToState(req) {
   return { kind: "text", pages: [{ ...base, text: req.text, color: req.color, position: "middle" }] };
 }
 
-const defaults = () => ({ color: lastStatus?.limits.default_color, font: lastStatus?.limits.default_font });
+const defaults = () => ({
+  color: lastStatus?.limits.default_color,
+  font: lastStatus?.limits.default_font,
+  rotationSeconds: lastStatus?.limits.rotation_default_seconds,
+});
 
 // Replace dynamic tokens with the Pi's current values (dates use the Pi's clock).
 let pvSeq = 0;
@@ -263,8 +267,20 @@ function bind() {
   $("btn-addpage").onclick = () => {
     const r = formRequest(false);
     const st = requestToState(r);
+    const secs = parseDuration($("pl-seconds").value);
+    st.pages.forEach((pg, k) => { if (secs && k === 0) pg.duration = secs; });
     playlist.push(...st.pages);
     renderPlaylist();
+  };
+  $("btn-pl-applyall").onclick = () => {
+    if (!playlist.length) return toast("The playlist is empty", true);
+    const secs = parseDuration($("pl-seconds").value);
+    playlist.forEach((p, i) => {
+      const paired = p.position === "bottom" && playlist[i - 1]?.position === "top";
+      p.duration = paired ? null : secs;
+    });
+    renderPlaylist();
+    toast(secs ? `Every page shows for ${secs} s` : "Pages use the sign's own timing");
   };
   $("btn-clearplaylist").onclick = () => { playlist = []; renderPlaylist(); };
   $("btn-pvplaylist").onclick = () => {
@@ -351,11 +367,25 @@ function renderPlaylist() {
   }
   playlist.forEach((p, i) => {
     const li = document.createElement("li");
+    // a bottom line directly after a top line is shown with it, so it shares its time
+    const paired = p.position === "bottom" && playlist[i - 1]?.position === "top";
     li.innerHTML = `<span class="swatch"></span><div class="grow"><div class="meta"></div></div>
+      ${paired
+        ? '<span class="dur paired">with line above</span>'
+        : `<label class="dur"><input type="number" min="1" max="3600" step="1" placeholder="auto"
+             aria-label="Seconds to show page ${i + 1}"> s</label>`}
       <button type="button" class="small-btn ghost" title="Move up">↑</button>
       <button type="button" class="small-btn ghost" title="Remove">✕</button>`;
     li.querySelector(".swatch").style.background = cssOf(p.color || defaults().color);
     li.querySelector(".meta").textContent = `${p.text || "(blank)"} · ${p.mode}${p.position !== "middle" ? " · " + p.position : ""}`;
+    const dur = li.querySelector(".dur input");
+    if (dur) {
+      dur.value = p.duration ?? "";
+      dur.addEventListener("change", () => {
+        p.duration = parseDuration(dur.value);
+        dur.value = p.duration ?? "";
+      });
+    }
     const [up, rm] = li.querySelectorAll("button");
     up.onclick = () => { if (i) { [playlist[i - 1], playlist[i]] = [playlist[i], playlist[i - 1]]; renderPlaylist(); } };
     rm.onclick = () => { playlist.splice(i, 1); renderPlaylist(); };
@@ -363,11 +393,20 @@ function renderPlaylist() {
   });
 }
 
+function parseDuration(v) {
+  const n = Math.round(Number(v));
+  if (!v || !Number.isFinite(n) || n < 1) return null;
+  return Math.min(n, 3600);
+}
+
 function summarize(req) {
   if (!req.pages && (hasDyn(req.text) || hasDyn(req.text2))) {
     return `⟳ ${req.live ? "live · " : ""}${req.text ?? ""}${req.text2 ? " / " + req.text2 : ""}`;
   }
-  if (req.pages) return `${req.pages.length}-page rotation: ${req.pages.map((p) => p.text).join(" | ")}`;
+  if (req.pages) {
+    const timed = req.pages.some((p) => p.duration) ? " (timed)" : "";
+    return `${req.pages.length}-page rotation${timed}: ${req.pages.map((p) => p.text + (p.duration ? ` ${p.duration}s` : "")).join(" | ")}`;
+  }
   return `${req.live ? "live · " : ""}${req.text ?? ""}${req.text2 ? " / " + req.text2 : ""} · ${req.mode || "hold"}`;
 }
 
@@ -439,6 +478,8 @@ function renderStatus() {
   const rows = [
     ["Showing", `${a ? "ALERT: " : ""}${sh.kind}: ${desc}`],
     ["Source", a ? a.source : s.display.source],
+    s.display.rotation && !a && ["Rotation",
+      `page ${s.display.rotation.index + 1} of ${s.display.rotation.count} · this page ${s.display.rotation.seconds}s · next in ${Math.ceil(s.display.rotation.next_in)}s`],
     ["Updated", new Date(s.display.updated_at * 1000).toLocaleTimeString()],
     ["Serial", `${ser.target} · ${ser.baudrate} 8N1 · ${ser.packets_sent} pkts · queue ${ser.queue_depth}`],
     ser.last_error && ["Serial error", ser.last_error],

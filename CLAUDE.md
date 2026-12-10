@@ -243,6 +243,27 @@ as codes:
 - Recent packets (hex + decoded) are in `GET /api/debug/packets` and in the
   dashboard's "Packet log".
 
+## Rotation playlists and per-page seconds
+
+`pages` in one request is a rotation, which works in one of two ways:
+- **Sign-timed** (no page has `duration`): every page goes in one TEXT file
+  and the sign cycles them on its own transition timing. This is the native
+  protocol, but the hold time per page cannot be set.
+- **Pi-timed** (any page has `duration`, 1-3600 s, and there are 2+ pages):
+  `DisplayManager._render_rotation` writes **one screen at a time** to TEXT
+  `A` and a `threading.Timer` advances to the next screen. Pages with no
+  `duration` use `sign.rotation_default_seconds` (5). A `top` page followed by
+  a `bottom` page is one screen; it uses the larger of their durations.
+  Each switch is a normal TEXT write, so that page's transition plays.
+  Long scrolling text can be cut off if its duration is shorter than the
+  scroll.
+- The rotation is bound to the state object (`_rot_state`). Any new state,
+  clear, live update or alert stops it (`_stop_rotation`), and timer
+  callbacks for a stale state are ignored. When an alert ends, the rotation
+  restarts at page 1. The dynamic ticker (`force=False`) only refreshes the
+  current screen's text and does not touch the timer.
+- `snapshot()["rotation"]` = `{index, count, seconds, next_in}` or null.
+
 ## Alerts
 
 `POST /api/alert` (or MQTT `<base>/alert`) shows a high-priority message for N

@@ -59,6 +59,10 @@ class Page(_Styled):
     text: str = Field("", max_length=2000)
     mode: str | None = "hold"
     position: Position = "middle"
+    duration: float | None = Field(
+        None, ge=1, le=3600,
+        description="seconds to show this page in a rotation; if any page sets it, the Pi times the rotation",
+    )
 
 
 class DisplayRequest(_Styled):

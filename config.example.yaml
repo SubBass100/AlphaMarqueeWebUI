@@ -24,6 +24,7 @@ sign:
   default_alert_seconds: 15
   persist_interval: 15        # min seconds between SQLite writes for live updates
   dynamic_refresh_seconds: 20 # how often {date}/{days_until:..}/{forecast} tokens are re-checked
+  rotation_default_seconds: 5 # timed playlists: seconds for pages left blank
 
 mqtt:
   enabled: false
