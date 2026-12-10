@@ -111,6 +111,9 @@ ol.list li::before { counter-increment: page; content: counter(page); color: var
 .pl-default { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .pl-default input { width: 90px; }
 .pl-help { margin: 6px 0 10px; }
+.pl-seamless { margin: 8px 0 4px; padding: 6px 10px; border-radius: 7px; }
+.pl-seamless.ok { color: var(--green); background: #12241a; border: 1px solid #245c37; }
+.pl-seamless.warn { color: #ffd08a; background: #2b2210; border: 1px solid #6b4a10; }
 .dur { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .dur input { width: 70px; padding: 3px 6px; }
 .dur.paired { font-style: italic; }

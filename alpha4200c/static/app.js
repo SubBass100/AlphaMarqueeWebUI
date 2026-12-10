@@ -421,6 +421,36 @@ function renderPlaylist() {
     ol.append(li);
   });
   updatePageEditUI();
+  updateSeamlessHint(groups);
+}
+
+// Mirrors DisplayManager._seamless_plan: can the Pi switch pages with STRING
+// swaps only (no blank)? Server-side checks (slot count, length) are final.
+const NON_STYLE_TAG = /\{(flash|\/flash|wide|\/wide|nl|page|time|nohold|speed:\d)\}/i;
+function seamlessReason(groups) {
+  if (groups.length < 2) return null;
+  const pages = playlist;
+  if (!pages.some((p) => p.duration)) return "sign-timed"; // no seconds set: the sign rotates by itself
+  const shapes = new Set(groups.map((g) => pages.slice(g.start, g.start + g.count).map((p) => p.position).join("+")));
+  if (shapes.size > 1) return "pages mix 1-line and 2-line layouts";
+  const modes = new Set(pages.map((p) => `${p.mode || "hold"}:${p.special || ""}`));
+  if (modes.size > 1) return "pages use different transitions";
+  const mode = (pages[0].mode || "hold");
+  if (!["hold", "flash"].includes(mode)) return `pages use the "${mode.replace("_", " ")}" transition`;
+  if (pages.some((p) => NON_STYLE_TAG.test((p.text || "").replace(/\{\{/g, "")))) return "a page uses {flash}, {wide}, {time} or similar tags";
+  return "";
+}
+
+function updateSeamlessHint(groups) {
+  const el = $("pl-seamless");
+  const reason = seamlessReason(groups);
+  el.classList.toggle("hidden", reason === null || reason === "sign-timed");
+  if (reason === null || reason === "sign-timed") return;
+  el.className = `small pl-seamless ${reason ? "warn" : "ok"}`;
+  el.textContent = reason
+    ? `⚠ The sign will blank briefly between pages because ${reason}. ` +
+      "Use the Hold (or Flash) transition on every page, with the same 1- or 2-line layout, for blank-free switching."
+    : "✓ Pages switch in place, without the sign going blank.";
 }
 
 // [{start, count}] screens: count 2 for a top line followed by a bottom line
@@ -574,7 +604,7 @@ function renderStatus() {
     ["Showing", `${a ? "ALERT: " : ""}${sh.kind}: ${desc}`],
     ["Source", a ? a.source : s.display.source],
     s.display.rotation && !a && ["Rotation",
-      `page ${s.display.rotation.index + 1} of ${s.display.rotation.count} · this page ${s.display.rotation.seconds}s · next in ${Math.ceil(s.display.rotation.next_in)}s`],
+      `page ${s.display.rotation.index + 1} of ${s.display.rotation.count} · this page ${s.display.rotation.seconds}s · next in ${Math.ceil(s.display.rotation.next_in)}s · ${s.display.rotation.seamless ? "no blanking" : "blanks between pages"}`],
     ["Updated", new Date(s.display.updated_at * 1000).toLocaleTimeString()],
     ["Serial", `${ser.target} · ${ser.baudrate} 8N1 · ${ser.packets_sent} pkts · queue ${ser.queue_depth}`],
     ser.last_error && ["Serial error", ser.last_error],

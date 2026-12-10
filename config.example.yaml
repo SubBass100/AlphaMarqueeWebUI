@@ -25,6 +25,8 @@ sign:
   persist_interval: 15        # min seconds between SQLite writes for live updates
   dynamic_refresh_seconds: 20 # how often {date}/{days_until:..}/{forecast} tokens are re-checked
   rotation_default_seconds: 5 # timed playlists: seconds for pages left blank
+  string_pool_size: 8         # extra STRING files so timed playlists switch pages
+                              # without the sign blanking; 0 = old behaviour
 
 mqtt:
   enabled: false

@@ -38,6 +38,7 @@ class SignConfig(BaseModel):
     persist_interval: float = Field(15.0, ge=1)
     dynamic_refresh_seconds: float = Field(20.0, ge=1)
     rotation_default_seconds: float = Field(5.0, ge=1, le=3600)
+    string_pool_size: int = Field(8, ge=0, le=20)  # extra STRING files for blank-free rotations
 
 
 class MqttConfig(BaseModel):

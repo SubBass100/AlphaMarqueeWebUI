@@ -56,7 +56,9 @@ def test_alert_pauses_then_restarts_rotation(manager, link):
     time.sleep(1.2)
     assert texts(link)[-1] == "AA\x1b c\x1c1ALERT"  # rotation did not overwrite the alert
     manager.cancel_alert()
-    assert texts(link)[-1] == "AA\x1b b\x1c3One"  # restarts at the first page
+    # restarts at the first page: the seamless frame is rewritten and slot 3 holds "One"
+    assert texts(link)[-1] == "AA\x1b b\x1c3\x103"
+    assert "G3One" in payloads(link)
     assert manager.snapshot()["rotation"]["index"] == 0
 
 

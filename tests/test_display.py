@@ -11,7 +11,8 @@ from .conftest import payloads
 def test_initialize_allocates(manager, link):
     manager.initialize()
     sent = payloads(link)
-    assert sent[0] == "E$AAU0400FF001BL004000002BL00400000"
+    pool = "".join(f"{lbl}BL00400000" for lbl in "3456789B")  # 8 rotation STRING files
+    assert sent[0] == "E$AAU0400FF001BL004000002BL00400000" + pool
     assert sent[1].startswith("AA\x1b b")  # clear
 
 

@@ -39,6 +39,9 @@ from .models import (
 )
 from .sign import STRING_LABELS, AlphaSign
 
+# Transitions that can be shown with in-place STRING swaps (no visible effect is lost)
+SEAMLESS_MODES = {"hold", "flash"}
+
 log = logging.getLogger(__name__)
 
 _state_adapter: TypeAdapter = TypeAdapter(DisplayState)
@@ -53,6 +56,15 @@ class _Alert:
     expires_at: float
     source: str
     timer: threading.Timer
+
+
+@dataclass
+class _SeamlessPlan:
+    """A blank-free rotation: one TEXT frame of STRING slots, then STRING swaps only."""
+
+    key: tuple  # identifies the frame on the sign
+    frame: list[str]  # TEXT segments, written once
+    step_strings: list[dict[str, str]]  # per screen: slot label -> template text ("" = unused)
 
 
 @dataclass
@@ -80,6 +92,7 @@ class DisplayManager:
         self._rot_index = 0
         self._rot_timer: threading.Timer | None = None
         self._rot_next_at = 0.0
+        self._rot_plan: _SeamlessPlan | None = None
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
         self._listeners: list[Callable[[], None]] = []
@@ -416,16 +429,129 @@ class DisplayManager:
         if state is not self._rot_state:
             self._stop_rotation()
             self._rot_state, self._rot_index = state, 0
+            self._rot_plan = self._seamless_plan(state)
         elif not force:
             # dynamic ticker: refresh the current screen only if its text changed
-            group, _ = steps[self._rot_index % len(steps)]
+            idx = self._rot_index % len(steps)
+            if self._rot_plan:
+                return self._seamless_step(idx)
+            group, _ = steps[idx]
             return self._write_segments([self._page_segment(p) for p in group], force=False)
         self._rot_index %= len(steps)
         return self._show_step(steps)
 
+    # ---- seamless (blank-free) rotation via STRING files
+    def _seamless_plan(self, state: TextState) -> _SeamlessPlan | None:
+        """Plan a rotation that switches screens with STRING writes only.
+
+        Writing a TEXT file makes the sign blank; writing STRING files doesn't.
+        Each line of the frame gets one STRING slot per colour/font run needed by
+        any screen (a shortest common supersequence), so a red page and a green
+        page can share the frame: unused slots are simply empty.
+        Returns None (fall back to one TEXT write per screen) when screens use
+        transitions other than hold/flash, mix layouts, use non-style tags, or
+        need more slots/characters than available.
+        """
+        pool = self.sign.pool_labels
+        if not pool:
+            return None
+        steps = self._steps(state)
+        shapes = {tuple(p.position for p in group) for group, _ in steps}
+        modes = {(p.mode or "hold", p.special) for group, _ in steps for p in group}
+        if len(shapes) != 1 or len(modes) != 1:
+            return None
+        (mode, special), = modes
+        if mode not in SEAMLESS_MODES:
+            return None
+        positions = shapes.pop()
+
+        # per line: each screen's style runs
+        lines_runs: list[list[list[tuple]]] = []
+        for li in range(len(positions)):
+            per_step = []
+            for group, _ in steps:
+                p = group[li]
+                runs = protocol.style_runs(p.text, p.color or self.cfg.default_color, p.font or self.cfg.default_font)
+                if runs is None:
+                    return None
+                for _, _, text in runs:
+                    if len(self._final_text(text)) > self.cfg.string_size:
+                        return None  # too long for a STRING file (e.g. long scrolling text)
+                per_step.append(runs)
+            lines_runs.append(per_step)
+
+        # slots per line = shortest common supersequence of the screens' styles
+        labels = iter(pool)
+        frame, slot_labels = [], []
+        for li, per_step in enumerate(lines_runs):
+            slots: list[tuple] = []
+            for runs in per_step:
+                slots = protocol.shortest_common_supersequence(slots, [(c, f) for c, f, _ in runs])
+            # a slot without colour/font code would inherit the previous slot's
+            # style, so a line must not mix "default" with explicit values
+            for k in (0, 1):
+                vals = {s[k] for s in slots}
+                if None in vals and len(vals) > 1:
+                    return None
+            try:
+                lbls = [next(labels) for _ in slots]
+            except StopIteration:
+                return None  # not enough STRING files
+            slot_labels.append((slots, lbls))
+            body = "".join(
+                protocol.color_code(c) + protocol.font_code(f) + protocol.call_string(lbl)
+                for (c, f), lbl in zip(slots, lbls)
+            )
+            frame.append(protocol.text_segment(body or " ", mode=mode, position=positions[li], special=special))
+
+        step_strings = []
+        for si in range(len(steps)):
+            assign: dict[str, str] = {}
+            for li, (slots, lbls) in enumerate(slot_labels):
+                for lbl in lbls:
+                    assign[lbl] = ""
+                k = 0
+                for c, f, text in lines_runs[li][si]:  # greedy embedding into the slots
+                    while slots[k] != (c, f):
+                        k += 1
+                    assign[lbls[k]] += text
+                    k += 1
+            step_strings.append(assign)
+        key = ("rotation", tuple(frame))
+        return _SeamlessPlan(key, frame, step_strings)
+
+    def _final_text(self, template: str) -> str:
+        return protocol.sanitize(self.resolver.resolve(template)).replace("{{", "{")
+
+    def _seamless_step(self, idx: int) -> list[Future]:
+        plan = self._rot_plan
+        assert plan is not None
+        strings = {lbl: self._final_text(t)[: self.cfg.string_size] for lbl, t in plan.step_strings[idx].items()}
+        changed = [(lbl, t) for lbl, t in strings.items() if self._strings_on_sign.get(lbl) != t]
+        futs: list[Future] = []
+        if self._frame_on_sign != plan.key:
+            # first screen: fill the strings, then write the frame once (one blank at start)
+            for lbl, t in changed:
+                futs.append(self.sign.write_string(lbl, t))
+                self._strings_on_sign[lbl] = t
+            futs.append(self.sign.write_text(plan.frame))
+            self._frame_on_sign, self._text_on_sign = plan.key, None
+            return futs
+        # later screens: clear old slots then fill new ones, back to back, so the
+        # swap looks instant (no TEXT write, so the sign never blanks)
+        ordered = [x for x in changed if x[1] == ""] + [x for x in changed if x[1] != ""]
+        for n, (lbl, t) in enumerate(ordered):
+            last = n == len(ordered) - 1
+            futs.append(self.sign.write_string(lbl, t, delay_after=None if last else 0.0))
+            self._strings_on_sign[lbl] = t
+        return futs
+
     def _show_step(self, steps) -> list[Future]:
         group, seconds = steps[self._rot_index]
-        futs = self._write_segments([self._page_segment(p) for p in group], force=True)
+        if self._rot_plan:
+            futs = self._seamless_step(self._rot_index)
+        else:
+            futs = self._write_segments([self._page_segment(p) for p in group], force=True)
         if self._rot_timer:
             self._rot_timer.cancel()
         state = self._rot_state
@@ -447,7 +573,7 @@ class DisplayManager:
     def _stop_rotation(self) -> None:
         if self._rot_timer:
             self._rot_timer.cancel()
-        self._rot_timer, self._rot_state, self._rot_index = None, None, 0
+        self._rot_timer, self._rot_state, self._rot_index, self._rot_plan = None, None, 0, None
 
     def _rotation_info(self) -> dict | None:
         if self._rot_state is None:
@@ -458,6 +584,7 @@ class DisplayManager:
             "count": len(steps),
             "seconds": steps[self._rot_index][1],
             "next_in": max(0.0, round(self._rot_next_at - time.time(), 1)),
+            "seamless": self._rot_plan is not None,
         }
 
     def _live_lines(self, s: LiveState) -> list[str]:

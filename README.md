@@ -76,6 +76,8 @@ curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
 # Timed rotation: the Pi switches pages after exactly `duration` seconds
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
   -d '{"pages":[{"text":"OPEN","color":"green","duration":10},{"text":"Coffee $2","duration":5}]}'
+# (if every page uses Hold or Flash with the same layout, pages switch in
+#  place without the sign going blank in between)
 
 # 10-second alert, then restore
 curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \

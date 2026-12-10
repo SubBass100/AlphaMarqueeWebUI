@@ -303,6 +303,80 @@ def strip_tags(text: str) -> str:
     return _TAG_RE.sub(repl, clean)
 
 
+def style_runs(text: str, color: str | None, font: str | None) -> list[tuple[str | None, str | None, str]] | None:
+    """Split user text into (color, font, literal text) runs at {color}/{font} tags.
+
+    Used for seamless STRING rotations: the colour/font codes go into the TEXT
+    frame and only the literal text goes into STRING files. Returns None if the
+    text uses any other control tag ({flash}, {wide}, {time}, {nl}, ...), which
+    can't be expressed that way. "{{" is kept as-is (resolved later). Unknown
+    tags, including dynamic tokens like {date}, stay in the text.
+    """
+    clean = sanitize(text)
+    runs: list[list] = []
+    cur_color, cur_font = color, font
+    buf: list[str] = []
+
+    def flush():
+        if buf:
+            runs.append([cur_color, cur_font, "".join(buf)])
+            buf.clear()
+
+    last = 0
+    for m in _TAG_RE.finditer(clean):
+        buf.append(clean[last : m.start()])
+        last = m.end()
+        if m.group(0) == "{{":
+            buf.append("{{")
+            continue
+        name = m.group(1).lower()
+        arg = m.group(2).lower() if m.group(2) else None
+        if _tag_code(m.group(1), m.group(2)) is None:
+            buf.append(m.group(0))  # unknown tag: literal text
+        elif (arg is None and name in COLORS) or (name == "color" and arg in COLORS):
+            flush()
+            cur_color = arg if name == "color" else name
+        elif (arg is None and name in FONTS) or (name == "font" and arg in FONTS):
+            flush()
+            cur_font = arg if name == "font" else name
+        else:
+            return None  # non-style control code
+    buf.append(clean[last:])
+    flush()
+    merged: list[tuple] = []
+    for c, f, t in runs:
+        if not t:
+            continue
+        if merged and merged[-1][0] == c and merged[-1][1] == f:
+            merged[-1] = (c, f, merged[-1][2] + t)
+        else:
+            merged.append((c, f, t))
+    return merged or [(color, font, "")]
+
+
+def shortest_common_supersequence(a: list, b: list) -> list:
+    """Shortest sequence containing both a and b as subsequences (small inputs)."""
+    n, m = len(a), len(b)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if i == 0 or j == 0:
+                dp[i][j] = i + j
+            elif a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = min(dp[i - 1][j], dp[i][j - 1]) + 1
+    out, i, j = [], n, m
+    while i or j:
+        if i and j and a[i - 1] == b[j - 1]:
+            out.append(a[i - 1]); i -= 1; j -= 1
+        elif j == 0 or (i and dp[i - 1][j] < dp[i][j - 1]):  # ties: keep a's items first
+            out.append(a[i - 1]); i -= 1
+        else:
+            out.append(b[j - 1]); j -= 1
+    return out[::-1]
+
+
 # --------------------------------------------------------------------------
 # Packet construction
 # --------------------------------------------------------------------------

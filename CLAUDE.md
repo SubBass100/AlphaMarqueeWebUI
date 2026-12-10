@@ -105,6 +105,8 @@ Files allocated at startup (`sign.allocate_on_startup: true`):
   and the live frame. Size `sign.text_file_size` (default 1024).
 - STRING `1`: live line 1 (or the only line). STRING `2`: live line 2.
   Size `sign.string_size` (default 64, max 125).
+- STRING pool `3`..`9`, `B`.. (first `sign.string_pool_size`, default 8):
+  used by blank-free playlists (see Rotation playlists).
 
 The sign silently ignores writes to labels that were not allocated. If text
 stops appearing after a sign power cycle, call `POST /api/reinit`.
@@ -254,9 +256,28 @@ as codes:
   `A` and a `threading.Timer` advances to the next screen. Pages with no
   `duration` use `sign.rotation_default_seconds` (5). A `top` page followed by
   a `bottom` page is one screen; it uses the larger of their durations.
-  Each switch is a normal TEXT write, so that page's transition plays.
   Long scrolling text can be cut off if its duration is shorter than the
   scroll.
+- **Seamless (no-blank) switching** (`_seamless_plan` / `_seamless_step`).
+  Writing a TEXT file makes the sign blank before it redraws, so a playlist
+  that rewrote TEXT `A` on every page flashed black between pages. When every
+  screen has the same shape (single, or top+bottom) and a mode in
+  `SEAMLESS_MODES` (hold, flash), the Pi instead writes **one TEXT frame for
+  the whole rotation** and switches pages with STRING writes only:
+  - `protocol.style_runs` splits each line into (color, font, text) runs.
+    Per line, the slots are the shortest common supersequence of every
+    screen's run styles, so pages with different colors share one frame.
+  - Each slot is a STRING file from the pool `sign.POOL_LABELS`
+    (`3`..`9`, `B`..`N`; `sign.string_pool_size`, default 8, is how many are
+    allocated). Frame segment: `<color><font>\x10<label>` per slot.
+  - A page switch sends the strings that go empty first, then the ones that
+    get text, back to back (`delay_after=0`) so both land in the same instant.
+  - Falls back to one TEXT write per screen (which blanks) when shapes or
+    modes differ, a line uses non-style tags (`{flash}`, `{nl}`, ...), a run is
+    longer than `string_size`, there are not enough pool slots, or
+    `string_pool_size` is 0. `snapshot()["rotation"]["seamless"]` reports which
+    path is active, and the dashboard shows it under the playlist.
+  - The first page still blanks once, because the frame has to be written.
 - The rotation is bound to the state object (`_rot_state`). Any new state,
   clear, live update or alert stops it (`_stop_rotation`), and timer
   callbacks for a stale state are ignored. When an alert ends, the rotation
