@@ -27,7 +27,12 @@ alpha4200c/            Python package
   mqtt_bridge.py       paho-mqtt v2 client
   api.py               FastAPI app factory + routes + static UI
   config.py            config.yaml + .env + ALPHA_* env overrides
-  static/              index.html, style.css, app.js, preview.js (LED simulator)
+  graphics.py          Picture, built-in icons, GraphicsLibrary, PictureSlots (upload cache), anim_program
+  graphics_format.py   alpha-anim JSON validation/normalization/bake (docs/animation-format.md)
+  bitmapfont.py        5/7/10-high bitmap fonts for "over" text baked into frames
+  imageimport.py       GIF/PNG -> alpha-anim frames (Pillow)
+  static/              index.html, style.css, app.js, preview.js (LED simulator),
+                       graphics.js (icons, import/export), pixeleditor.js, animbuilder.js
 scripts/setup_pi.sh    creates .venv, installs deps, optional systemd install
 scripts/send_raw.py    CLI for hardware debugging (bypasses the web service)
 deploy/                systemd unit + optional udev rule
@@ -231,6 +236,22 @@ container). Byte-exact tests: `tests/test_pictures_protocol.py`.
   the builder state is in the draft as `animBuilder`), `preview.js`
   `animLine()`/`bakeOver()` (approximate client-side bake for the preview).
 - Tests: `tests/test_animations.py` (byte-exact frames and pages).
+
+### GIF/PNG import (`imageimport.py`, `POST /api/graphics/import-image`)
+
+- Body: `{data: base64 or data: URL, kind, width, height, x, y, fit
+  (fit|fill|stretch), scale, offset_x, offset_y, threshold, invert,
+  max_frames, repeat, name}`. Returns the same report as
+  `/api/graphics/validate` (plus image warnings); saves nothing. The
+  dashboard's `imageImportBox()` (icon editor and animation builder) then
+  loads `normalized` frames into the editor.
+- Each frame is composited on black (transparent = off), scaled (NEAREST
+  when enlarging, BOX when shrinking), centred plus offset. Pixels: max(r,g,b)
+  below `threshold` -> off; saturation < 0.25 -> amber; else nearest hue of
+  red 0, amber 40, green 120 degrees. GIF delays are kept (min 20 ms);
+  frames that look identical on the sign are merged (delays add up).
+- Needs Pillow (`requirements.txt`); on the Pi it comes as a wheel, so
+  `pip install -r requirements.txt` in the venv is enough.
 
 ### Zero-flicker live updates (`DisplayManager._render_live`)
 

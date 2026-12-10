@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,7 +22,7 @@ from . import __version__, protocol
 from .config import AppConfig, load_config
 from .display import DisplayManager, Result
 from .dynamic import TOKEN_NAMES, Resolver
-from . import graphics_format
+from . import graphics_format, imageimport
 from .graphics import GraphicsLibrary
 from .models import AlertRequest, DisplayRequest, IconIn, Preset, PresetIn
 from .mqtt_bridge import MqttBridge
@@ -123,6 +124,26 @@ class BackupIn(BaseModel):
     sign_timing: dict | None = None
     icons: list[dict] | None = Field(None, max_length=1000)
     animations: list[dict] | None = Field(None, max_length=1000)
+
+
+class ImageIn(BaseModel):
+    """A GIF/PNG (base64 or data: URL) to turn into an alpha-anim document."""
+
+    data: str = Field(..., max_length=12 * 1024 * 1024)
+    kind: Literal["animation", "icon"] = "animation"
+    width: int = Field(200, ge=1, le=200)
+    height: int = Field(16, ge=1, le=16)
+    x: int = Field(0, ge=0, le=199)
+    y: int = Field(0, ge=0, le=15)
+    fit: Literal["fit", "fill", "stretch"] = "fit"
+    scale: float = Field(1.0, ge=0.1, le=10)
+    offset_x: int = Field(0, ge=-400, le=400)
+    offset_y: int = Field(0, ge=-64, le=64)
+    threshold: int = Field(60, ge=0, le=255)
+    invert: bool = False
+    max_frames: int = Field(64, ge=1, le=64)
+    repeat: int = Field(0, ge=0, le=100)
+    name: str | None = Field(None, max_length=60)
 
 
 class TimingIn(BaseModel):
@@ -345,6 +366,28 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
                 "area_text": graphics_format.area_text(norm),
             },
         }
+
+    @app.post("/api/graphics/import-image")
+    async def import_image(body: ImageIn):
+        """GIF/PNG -> alpha-anim document (with the same report as validate). Saves nothing."""
+        if body.kind == "icon" and (body.width > 16 or body.height > 16):
+            raise HTTPException(422, "icons are at most 16x16")
+        opts = imageimport.Options(
+            width=body.width, height=body.height, fit=body.fit, scale=body.scale,
+            offset_x=body.offset_x, offset_y=body.offset_y, threshold=body.threshold,
+            invert=body.invert, max_frames=body.max_frames,
+        )
+        try:
+            raw = imageimport.decode_base64(body.data)
+            doc, warnings = await run_in_threadpool(
+                imageimport.to_document, raw, opts, kind=body.kind, x=body.x, y=body.y,
+                name=body.name, repeat=body.repeat,
+            )
+        except imageimport.ImageImportError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        out = _validated(doc)
+        out["warnings"] = [{"path": "image", "message": w} for w in warnings] + out.get("warnings", [])
+        return out
 
     @app.post("/api/graphics/validate")
     async def validate_graphic(request: Request):

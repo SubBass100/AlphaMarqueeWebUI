@@ -209,6 +209,12 @@ export function setupIcons() {
     onLoad: loadIconResult,
     onExport: () => { const n = $("ie-name").value.trim() || "icon"; exportJson(iconDoc(n, iconEd.rows()), n); },
   });
+  const iconImg = imageImportBox($("ie-img"), {
+    target: () => ({ kind: "icon", width: ieSize(), height: ieSize() }),
+    onUse: loadIconResult,
+    label: "Make an icon from a picture (PNG / GIF)",
+  });
+  for (const r of document.querySelectorAll("input[name=ie-size]")) r.addEventListener("change", iconImg.refresh);
   iconChanged();
 }
 
@@ -295,6 +301,106 @@ export function importBox(host, { kinds, onLoad, onExport }) {
     if (f) check(await f.text());
   };
   return { check };
+}
+
+// GIF/PNG import panel (POST /api/graphics/import-image, saves nothing).
+// target() -> {kind, width, height, x, y}; onUse(result) loads the frames.
+export function imageImportBox(host, { target, onUse, label = "Import GIF / PNG" }) {
+  host.innerHTML = `
+    <details class="img-import"><summary>${label}</summary>
+      <div class="row ii-opts">
+        <label class="btn small-btn" style="background:transparent">Choose image…<input type="file" accept="image/gif,image/png,image/jpeg,image/webp" hidden></label>
+        <span class="ii-file muted small">no image</span>
+      </div>
+      <div class="row ii-opts">
+        <label>Size <select class="ii-fit"><option value="fit">fit</option><option value="fill">fill</option><option value="stretch">stretch</option></select></label>
+        <label>Scale <input class="ii-scale" type="number" min="0.1" max="10" step="0.1" value="1"></label>
+        <label>Move x <input class="ii-ox" type="number" min="-400" max="400" value="0"></label>
+        <label>y <input class="ii-oy" type="number" min="-64" max="64" value="0"></label>
+      </div>
+      <div class="row ii-opts">
+        <label>Dark below <input class="ii-thr" type="range" min="0" max="255" value="60"> <span class="ii-thr-v">60</span></label>
+        <label class="check"><input class="ii-inv" type="checkbox"> Invert</label>
+        <label>Max frames <input class="ii-max" type="number" min="1" max="64" value="64"></label>
+      </div>
+      <div class="ii-preview"><canvas></canvas></div>
+      <div class="ii-report small"></div>
+      <button type="button" class="small-btn ii-use" disabled>Use these frames</button>
+    </details>`;
+  const q = (s) => host.querySelector(s);
+  let dataUrl = null, result = null, timer = null, seq = 0, anim = null;
+  const play = (frames, delays) => {
+    clearTimeout(anim);
+    const cv = q(".ii-preview canvas");
+    const pitch = Math.max(1, Math.min(8, Math.floor(560 / frames[0][0].length)));
+    let i = 0;
+    const step = () => {
+      if (!host.isConnected || !q("details").open) return;
+      drawLed(cv, frames[i], { pitch });
+      anim = setTimeout(() => { i = (i + 1) % frames.length; step(); }, frames.length > 1 ? delays[i] || 100 : 60000);
+    };
+    step();
+  };
+  const report = (lines) => {
+    const el = q(".ii-report");
+    el.innerHTML = "";
+    for (const [text, cls] of lines) { const d = document.createElement("div"); d.className = cls; d.textContent = text; el.append(d); }
+  };
+  async function run() {
+    if (!dataUrl) return;
+    const t = target();
+    const body = {
+      data: dataUrl, kind: t.kind, width: t.width, height: t.height, x: t.x || 0, y: t.y || 0,
+      fit: q(".ii-fit").value, scale: parseFloat(q(".ii-scale").value) || 1,
+      offset_x: parseInt(q(".ii-ox").value, 10) || 0, offset_y: parseInt(q(".ii-oy").value, 10) || 0,
+      threshold: parseInt(q(".ii-thr").value, 10), invert: q(".ii-inv").checked,
+      max_frames: Math.max(1, Math.min(64, parseInt(q(".ii-max").value, 10) || 64)),
+    };
+    const my = ++seq;
+    report([["Converting…", "muted"]]);
+    let r;
+    try { r = await ctx.api("POST", "/api/graphics/import-image", body); } catch (e) {
+      if (my === seq) { report([[e.message, "err"]]); q(".ii-use").disabled = true; }
+      return;
+    }
+    if (my !== seq) return;
+    result = r.ok ? r : null;
+    q(".ii-use").disabled = !r.ok;
+    if (!r.ok) return report(r.errors.map((e) => [e.message, "err"]));
+    play(r.preview.frames, r.preview.delays);
+    const lines = [[`${r.stats.frames} frame${r.stats.frames === 1 ? "" : "s"} at ${t.width}×${t.height}` +
+      (t.kind === "animation" ? `, ${(r.stats.cycle_ms / 1000).toFixed(2)} s per cycle` : ""), "ok"]];
+    if (r.sign) {
+      lines.push(r.sign.fits
+        ? [`Uses ${r.sign.distinct_frames} of ${r.sign.pool} animation files; upload ≈ ${r.sign.upload_seconds} s.`, "ok"]
+        : [`✕ ${r.sign.errors.join(" ")}`, "err"]);
+      for (const w of r.sign.warnings) lines.push([`⚠ ${w}`, "warn"]);
+    }
+    for (const w of r.warnings || []) lines.push([`⚠ ${w.message || w}`, "warn"]);
+    report(lines);
+  }
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(run, 350); };
+  host.querySelectorAll(".ii-opts input:not([type=file]), .ii-opts select").forEach((el) => el.addEventListener("input", (e) => {
+    e.stopPropagation(); // options are not part of the saved draft
+    q(".ii-thr-v").textContent = q(".ii-thr").value;
+    schedule();
+  }));
+  host.querySelectorAll(".ii-opts input, .ii-opts select").forEach((el) => el.addEventListener("change", (e) => e.stopPropagation()));
+  q("details").addEventListener("toggle", () => { if (q("details").open && result) play(result.preview.frames, result.preview.delays); });
+  const file = q("input[type=file]");
+  file.addEventListener("change", (e) => {
+    e.stopPropagation();
+    const f = file.files[0];
+    if (!f) return;
+    if (f.size > 8 * 1024 * 1024) return ctx.toast("That image is over 8 MB", true);
+    q(".ii-file").textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
+    const rd = new FileReader();
+    rd.onload = () => { dataUrl = rd.result; run(); };
+    rd.readAsDataURL(f);
+    file.value = "";
+  });
+  q(".ii-use").onclick = () => { if (result) { onUse(result); ctx.toast("Image frames loaded into the editor"); } };
+  return { refresh: schedule };
 }
 
 function loadIconResult(r) {

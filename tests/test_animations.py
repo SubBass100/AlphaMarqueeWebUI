@@ -204,3 +204,15 @@ def test_nohold_timing_saved(tmp_path):
     with _app(tmp_path) as c:
         t = c.put("/api/sign/timing", json={"nohold_seconds": 0.4}).json()
         assert t["nohold_seconds"] == 0.4 and t["hold_seconds"] == 4.0
+
+
+def test_mqtt_text_json_with_animation(amanager, link, store):
+    import json
+
+    from alpha4200c.config import MqttConfig
+    from alpha4200c.mqtt_bridge import MqttBridge
+
+    save(store, "blink", BLINK)
+    bridge = MqttBridge(MqttConfig(), amanager, store, lambda: {})
+    bridge.handle("text", json.dumps({"anim": "blink"}).encode())
+    assert payloads(link) == [F0, F1, "AA" + CYCLE]

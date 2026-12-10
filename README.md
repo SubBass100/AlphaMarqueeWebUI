@@ -59,6 +59,7 @@ Interactive docs are at `/docs`.
 | GET/POST | `/api/animations` | list (summaries) / create from an `alpha-anim` document with a `"name"` |
 | GET/PUT/DELETE | `/api/animations/{id}` | read (with a `sign` fit report) / update / delete |
 | GET | `/api/animations/{id}/export` | portable `alpha-anim` JSON |
+| POST | `/api/graphics/import-image` | GIF/PNG (base64) → `alpha-anim` document with a preview: fit/fill/stretch, scale, offset, brightness threshold, invert, max frames. Saves nothing |
 | POST | `/api/graphics/validate` | check an `alpha-anim` JSON document; returns errors (with frame/row/column), warnings, stats and a preview. Saves nothing |
 
 ```bash
@@ -114,6 +115,12 @@ picture), then press Show, or add it to the playlist like any other page.
 ```bash
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' -d '{"anim": "bouncing ball"}'
 ```
+
+You can also start from a GIF or PNG: open **Import a GIF / PNG** in the
+builder (or **Make an icon from a picture** in the icon editor), pick fit,
+fill or stretch, move and scale it, and set how dark a pixel must be to stay
+off. Colours are mapped to the nearest of red, green and amber, and each GIF
+frame keeps its delay.
 
 Frame delays are approximate: the sign is timed in pages, so each delay is
 made of "hold" pages and faster "no-hold" pages. Measure both under

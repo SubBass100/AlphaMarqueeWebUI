@@ -4,3 +4,4 @@ pyserial>=3.5
 paho-mqtt>=2.0,<3
 PyYAML>=6.0
 python-dotenv>=1.0
+pillow>=10

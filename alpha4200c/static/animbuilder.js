@@ -4,7 +4,7 @@
 
 import { PixelEditor, blank, drawLed, resize, toolbar } from "./pixeleditor.js";
 import { animLine } from "./preview.js";
-import { exportJson, importBox } from "./graphics.js";
+import { exportJson, imageImportBox, importBox } from "./graphics.js";
 
 const $ = (id) => document.getElementById(id);
 const SIGN_W = 200, SIGN_H = 16, MAX_FRAMES = 64;
@@ -378,6 +378,19 @@ export async function setupAnimations(context) {
     onLoad: (r) => loadNormalized(r.normalized, { id: null }),
     onExport: () => exportJson(docFromState(), st.name || "animation"),
   });
+  const img = imageImportBox($("ab-img"), {
+    target: () => ({ kind: "animation", width: st.w, height: st.h, x: st.x, y: st.y }),
+    onUse: (r) => {
+      if (st.frames.length > 1 || st.frames[0].rows.some((row) => /[RGA]/.test(row))) {
+        if (!confirm("Replace the frames in the builder with the image's frames?")) return;
+      }
+      st.frames = r.normalized.frames.map((f) => ({ rows: f.rows, delay_ms: f.delay_ms }));
+      st.cur = 0;
+      syncAll();
+    },
+    label: "Import a GIF / PNG into the current area",
+  });
+  for (const id of ["ab-area", "ab-w", "ab-h", "ab-x", "ab-y"]) $(id).addEventListener("change", img.refresh);
   await loadAnimations();
   syncAll();
 }
