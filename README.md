@@ -77,7 +77,9 @@ curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
 curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
   -d '{"pages":[{"text":"OPEN","color":"green","duration":10},{"text":"Coffee $2","duration":5}]}'
 # (if every page uses Hold or Flash with the same layout, pages switch in
-#  place without the sign going blank in between)
+#  place without the sign going blank in between. Pages with a transition play
+#  it once, hold, then transition into the next page; add "repeat": true to a
+#  page to keep replaying its transition instead)
 
 # 10-second alert, then restore
 curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \

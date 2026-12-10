@@ -158,6 +158,15 @@ SPECIAL_MODES: dict[str, ModeDef] = {
     "cherry_bomb": ModeDef("Z", "Cherry bomb"),
 }
 
+# Modes that are a continuous effect rather than an entrance: there is nothing
+# to "play once", so these pages always loop (Page.repeat is ignored).
+CONTINUOUS_MODES = {"rotate", "compressed_rotate", "automode", "clock", "roll_out", "wipe_out"}
+CONTINUOUS_SPECIALS = {
+    "twinkle", "cycle_colors", "welcome", "slot_machine", "news_flash", "trumpet", "thank_you",
+    "no_smoking", "dont_drink_drive", "running_animal", "fireworks", "turbo_car", "cherry_bomb",
+}
+
+
 POSITIONS: dict[str, str] = {
     "middle": " ",
     "top": '"',
@@ -491,4 +500,6 @@ def catalog() -> dict:
             + ["{speed:1}", "{speed:5}", "{nohold}", "{flash}", "{/flash}", "{wide}", "{/wide}", "{nl}", "{page}", "{time}"]
         ),
         "max_string_size": MAX_STRING_SIZE,
+        "continuous_modes": sorted(CONTINUOUS_MODES),
+        "continuous_specials": sorted(CONTINUOUS_SPECIALS),
     }

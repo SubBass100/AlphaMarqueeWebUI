@@ -27,6 +27,8 @@ sign:
   rotation_default_seconds: 5 # timed playlists: seconds for pages left blank
   string_pool_size: 8         # extra STRING files so timed playlists switch pages
                               # without the sign blanking; 0 = old behaviour
+  hold_seconds: 4             # the sign's own pause per page (measure it: dashboard > Sign > Timing test)
+  transition_seconds: 1       # rough length of one transition animation
 
 mqtt:
   enabled: false

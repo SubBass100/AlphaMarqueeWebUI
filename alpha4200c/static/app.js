@@ -327,6 +327,22 @@ function bind() {
     applyDisplay((await api("POST", "/api/clear")).display);
     toast("Display cleared");
   });
+  $("btn-timing-test").onclick = (e) => withBusy(e.target, async () => {
+    // ten Hold pages with no seconds: the sign shows each for its own pause
+    const pages = Array.from({ length: 10 }, (_, i) => ({ text: String(i + 1), mode: "hold" }));
+    applyDisplay((await api("POST", "/api/display", { pages })).display);
+    toast("Timing test on the sign: time from 1 to 10");
+  });
+  $("btn-timing-save").onclick = (e) => withBusy(e.target, async () => {
+    const total = parseFloat($("timing-measured").value);
+    if (!(total >= 4.5)) { toast("Enter the seconds from 1 to 10"); return; }
+    const t = await api("PUT", "/api/sign/timing", { hold_seconds: Math.round((total / 9) * 10) / 10 });
+    $("timing-measured").value = "";
+    renderTiming(t);
+    if (lastStatus) lastStatus.timing = t;
+    renderPlaylist();
+    toast(`Saved: ${t.hold_seconds}s per page`);
+  });
   $("btn-reinit").onclick = (e) => {
     if (!confirm("Re-send the memory allocation (E$)? This wipes the sign's files and redraws the current message.")) return;
     withBusy(e.target, async () => { await api("POST", "/api/reinit"); toast("Sign re-initialised"); });
@@ -389,6 +405,7 @@ function renderPlaylist() {
     li.innerHTML = `<span class="swatch"></span><div class="grow"><div class="meta"></div></div>
       <label class="dur"><input type="number" min="1" max="3600" step="1" placeholder="auto"
          aria-label="Seconds to show page ${n + 1}"> s</label>
+      <label class="rep"><input type="checkbox" aria-label="Repeat the transition of page ${n + 1}">↻</label>
       <button type="button" class="small-btn" title="Edit this page in the editor above">Edit</button>
       <button type="button" class="small-btn ghost" title="Move up" aria-label="Move page ${n + 1} up">↑</button>
       <button type="button" class="small-btn ghost" title="Remove" aria-label="Remove page ${n + 1}">✕</button>`;
@@ -403,6 +420,19 @@ function renderPlaylist() {
       p.duration = parseDuration(dur.value);
       if (bottom) bottom.duration = null;
       dur.value = p.duration ?? "";
+    });
+    const rep = li.querySelector(".rep input");
+    const cont = isContinuous(p) || (bottom && isContinuous(bottom));
+    rep.checked = cont || !!p.repeat;
+    rep.disabled = cont;
+    rep.parentElement.classList.toggle("disabled", cont);
+    rep.parentElement.title = cont
+      ? `"${p.mode.replace("_", " ")}" is a continuous effect, so it always repeats`
+      : "Ticked: replay the transition for the whole time. Unticked: play it once, then hold the message.";
+    rep.addEventListener("change", () => {
+      p.repeat = rep.checked || undefined;
+      if (bottom) bottom.repeat = p.repeat;
+      renderPlaylist();
     });
     const [editBtn, up, rm] = li.querySelectorAll("button");
     editBtn.onclick = () => editPlaylistPage(g.start);
@@ -422,6 +452,13 @@ function renderPlaylist() {
   });
   updatePageEditUI();
   updateSeamlessHint(groups);
+}
+
+// Mirrors display.loops(): effects with nothing to "play once" (scrolling text, animations)
+function isContinuous(p) {
+  const m = p.mode || "hold";
+  return (cat?.continuous_modes || []).includes(m) ||
+    (m === "special" && (cat?.continuous_specials || []).includes(p.special));
 }
 
 // Mirrors DisplayManager._seamless_plan: can the Pi switch pages with STRING
@@ -446,11 +483,21 @@ function updateSeamlessHint(groups) {
   const reason = seamlessReason(groups);
   el.classList.toggle("hidden", reason === null || reason === "sign-timed");
   if (reason === null || reason === "sign-timed") return;
-  el.className = `small pl-seamless ${reason ? "warn" : "ok"}`;
-  el.textContent = reason
-    ? `⚠ The sign will blank briefly between pages because ${reason}. ` +
-      "Use the Hold (or Flash) transition on every page, with the same 1- or 2-line layout, for blank-free switching."
-    : "✓ Pages switch in place, without the sign going blank.";
+  // Mirrors DisplayManager._sequence: any play-once page -> the sign runs the playlist itself
+  const someOnce = groups.some((g) => playlist.slice(g.start, g.start + g.count).every((p) => !p.repeat && !isContinuous(p)));
+  const ok = !reason || someOnce;
+  el.className = `small pl-seamless ${ok ? "ok" : "warn"}`;
+  if (!reason) el.textContent = "✓ Pages switch in place, without the sign going blank. Seconds are exact.";
+  else if (someOnce) {
+    const hold = lastStatus?.timing?.hold_seconds;
+    el.textContent = "✓ Each page plays its transition once, stays up, then the next page transitions in over it " +
+      "(no blanking). The sign runs this itself, so seconds are approximate" +
+      (hold ? ` (based on a ${hold}s pause per page; measure it under Sign timing).` : ".") +
+      " A very long playlist may not fit; then the Pi switches pages with a brief blank.";
+  } else {
+    el.textContent = `⚠ The sign will blank briefly between pages because ${reason} and every page repeats. ` +
+      "Untick ↻ on a page, or use Hold on every page with the same 1- or 2-line layout, for blank-free switching.";
+  }
 }
 
 // [{start, count}] screens: count 2 for a top line followed by a bottom line
@@ -493,6 +540,7 @@ function commitPageEdit() {
   const count = old.position === "top" && playlist[idx + 1]?.position === "bottom" ? 2 : 1;
   const pages = requestToState(formRequest(false)).pages;
   pages[0].duration = old.duration ?? null; // keep its seconds
+  if (old.repeat) pages.forEach((pg) => { pg.repeat = true; });
   if (pages.length === 1 && count === 1 && !["top", "bottom"].includes(old.position)) pages[0].position = old.position;
   playlist.splice(idx, count, ...pages);
   editingPage = null;
@@ -582,6 +630,20 @@ function renderPresets(presets) {
   }
 }
 
+function rotationSummary(r) {
+  if (r.sign_timed) {
+    return `about page ${r.index + 1} of ${r.count} · ~${r.seconds}s on this page · run by the sign, transitions play once · no blanking`;
+  }
+  return `page ${r.index + 1} of ${r.count} · this page ${r.seconds}s · next in ${Math.ceil(r.next_in)}s · ` +
+    (r.seamless ? "no blanking" : "blanks between pages");
+}
+
+function renderTiming(t) {
+  if (!t) return;
+  $("timing-now").textContent = `Current: the sign pauses about ${t.hold_seconds}s per page ` +
+    `(transitions take about ${t.transition_seconds}s).`;
+}
+
 function pill(el, text, cls) { el.textContent = text; el.className = `pill ${cls}`; }
 
 function renderStatus() {
@@ -603,8 +665,7 @@ function renderStatus() {
   const rows = [
     ["Showing", `${a ? "ALERT: " : ""}${sh.kind}: ${desc}`],
     ["Source", a ? a.source : s.display.source],
-    s.display.rotation && !a && ["Rotation",
-      `page ${s.display.rotation.index + 1} of ${s.display.rotation.count} · this page ${s.display.rotation.seconds}s · next in ${Math.ceil(s.display.rotation.next_in)}s · ${s.display.rotation.seamless ? "no blanking" : "blanks between pages"}`],
+    s.display.rotation && !a && ["Rotation", rotationSummary(s.display.rotation)],
     ["Updated", new Date(s.display.updated_at * 1000).toLocaleTimeString()],
     ["Serial", `${ser.target} · ${ser.baudrate} 8N1 · ${ser.packets_sent} pkts · queue ${ser.queue_depth}`],
     ser.last_error && ["Serial error", ser.last_error],
@@ -624,6 +685,7 @@ function renderStatus() {
   renderPresets(s.presets);
   renderRecent(s.recent || []);
   renderWeather(s.weather);
+  renderTiming(s.timing);
   updateSignPreview();
 }
 

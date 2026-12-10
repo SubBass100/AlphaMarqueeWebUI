@@ -62,6 +62,7 @@ class Services:
                 "default_font": self.cfg.sign.default_font,
                 "rotation_default_seconds": self.cfg.sign.rotation_default_seconds,
             },
+            "timing": self.manager.timing(),
         }
 
 
@@ -110,6 +111,12 @@ class BackupIn(BaseModel):
     draft: dict | None = None
     recent: list[dict] | None = Field(None, max_length=100)
     weather_location: dict | None = None
+    sign_timing: dict | None = None
+
+
+class TimingIn(BaseModel):
+    hold_seconds: float = Field(..., ge=0.5, le=60)
+    transition_seconds: float | None = Field(None, ge=0, le=60)
 
 
 class ResolveIn(BaseModel):
@@ -217,6 +224,7 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             "recent": svc.store.list_recent(),
             "weather_location": ({**loc["location"], "units": loc["units"]} if loc["location"] else None),
             "last_state": svc.manager.snapshot()["base"],
+            "sign_timing": svc.manager.timing(),
         }
         stamp = time.strftime("%Y%m%d-%H%M")
         return Response(
@@ -248,6 +256,13 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
                 latitude=float(wl["latitude"]), longitude=float(wl["longitude"]),
                 name=wl.get("name"), units=wl.get("units") if wl.get("units") in ("fahrenheit", "celsius") else None,
             )
+        st = body.sign_timing
+        if isinstance(st, dict):
+            try:
+                t = TimingIn.model_validate(st)
+                await run_in_threadpool(svc.manager.set_timing, t.hold_seconds, t.transition_seconds)
+            except Exception:
+                pass
         svc.mqtt.publish_status()
         return {"ok": True, "presets": len(body.presets), "recent": len(recent), "draft": body.draft is not None}
 
@@ -265,6 +280,15 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     @app.post("/api/clear")
     async def clear():
         return await _respond(svc.manager.clear(source="api"))
+
+    @app.get("/api/sign/timing")
+    async def get_timing():
+        """The sign's own pause per page, used to time play-once playlists."""
+        return svc.manager.timing()
+
+    @app.put("/api/sign/timing")
+    async def put_timing(body: TimingIn):
+        return await run_in_threadpool(svc.manager.set_timing, body.hold_seconds, body.transition_seconds)
 
     @app.post("/api/reinit")
     async def reinit():

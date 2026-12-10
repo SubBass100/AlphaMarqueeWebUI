@@ -129,7 +129,8 @@
       </div>
       <p id="pl-help" class="muted small pl-help">
         Used for pages you add, and editable on each page below. Leave a page blank to use the sign's own
-        timing. If any page has seconds set, the Pi switches the pages on that exact schedule.
+        timing. With seconds set, each page plays its transition <strong>once</strong>, stays up, then the next
+        page transitions in. Tick <strong>↻</strong> on a page to keep replaying its transition instead.
       </p>
       <ol id="playlist" class="list"></ol>
       <p id="pl-seamless" class="small pl-seamless hidden" role="status"></p>
@@ -186,6 +187,18 @@
           <button type="button" id="btn-reinit" title="Re-send memory allocation (E$) and redraw. Use after the sign loses power.">Re-initialise</button>
         </div>
         <dl id="status-dl" class="kv"></dl>
+        <h3>Sign timing</h3>
+        <p class="muted small">
+          For "play once" playlists the sign moves between pages by itself, so the Pi needs to know how long the
+          sign pauses on each page. To measure it: press <strong>Run timing test</strong>, start a stopwatch when
+          <strong>1</strong> appears and stop it when <strong>10</strong> appears, then enter the time.
+        </p>
+        <div class="timing-row">
+          <button type="button" id="btn-timing-test">Run timing test</button>
+          <label>1 → 10 took <input id="timing-measured" type="number" min="4" max="540" step="0.1" placeholder="s"> s</label>
+          <button type="button" id="btn-timing-save" class="small-btn">Save</button>
+        </div>
+        <p class="muted small" id="timing-now"></p>
         <h3>Your data</h3>
         <p class="muted small">
           Presets, recent messages, your weather location and the message editor (including the playlist) are saved on

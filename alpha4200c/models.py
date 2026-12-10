@@ -63,6 +63,11 @@ class Page(_Styled):
         None, ge=1, le=3600,
         description="seconds to show this page in a rotation; if any page sets it, the Pi times the rotation",
     )
+    repeat: bool = Field(
+        False,
+        description="timed rotations: replay the transition for the whole duration (the sign's own loop) "
+        "instead of playing it once and holding the message until the next page",
+    )
 
 
 class DisplayRequest(_Styled):

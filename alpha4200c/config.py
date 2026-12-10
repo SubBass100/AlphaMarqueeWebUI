@@ -39,6 +39,12 @@ class SignConfig(BaseModel):
     dynamic_refresh_seconds: float = Field(20.0, ge=1)
     rotation_default_seconds: float = Field(5.0, ge=1, le=3600)
     string_pool_size: int = Field(8, ge=0, le=20)  # extra STRING files for blank-free rotations
+    # How long the sign itself pauses on a page before moving on (its built-in
+    # hold time) and roughly how long a transition takes. Used to time
+    # "play transition once" playlists, which the sign runs on its own.
+    # Measure with the dashboard's Sign timing test; the dashboard value wins.
+    hold_seconds: float = Field(4.0, ge=0.5, le=60)
+    transition_seconds: float = Field(1.0, ge=0, le=60)
 
 
 class MqttConfig(BaseModel):

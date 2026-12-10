@@ -12,8 +12,8 @@ def texts(link):
 
 def test_timed_rotation_shows_one_page_at_a_time(manager, link):
     manager.show(DisplayRequest(pages=[
-        Page(text="One", duration=1, color="red"),
-        Page(text="Two", duration=2, color="green", mode="roll_up"),
+        Page(text="One", duration=1, color="red", repeat=True),
+        Page(text="Two", duration=2, color="green", mode="roll_up", repeat=True),
     ]))
     assert texts(link) == ["AA\x1b b\x1c1One"]
     rot = manager.snapshot()["rotation"]
@@ -33,9 +33,9 @@ def test_blank_duration_uses_default(manager, link, cfg):
 
 def test_two_line_pages_shown_together(manager, link):
     manager.show(DisplayRequest(pages=[
-        Page(text="Top", position="top", duration=1),
-        Page(text="Bottom", position="bottom"),
-        Page(text="Solo", duration=1),
+        Page(text="Top", position="top", duration=1, repeat=True),
+        Page(text="Bottom", position="bottom", repeat=True),
+        Page(text="Solo", duration=1, repeat=True),
     ]))
     assert texts(link) == ['AA\x1b"b\x1c3Top\x1b&b\x1c3Bottom']
     assert manager.snapshot()["rotation"]["count"] == 2

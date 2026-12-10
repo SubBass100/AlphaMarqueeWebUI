@@ -278,9 +278,34 @@ as codes:
     `string_pool_size` is 0. `snapshot()["rotation"]["seamless"]` reports which
     path is active, and the dashboard shows it under the playlist.
   - The first page still blanks once, because the frame has to be written.
+- **Play the transition once** (`Page.repeat`, default false; `_sequence`).
+  The sign loops a TEXT file forever, so a roll-up page left on screen rolls
+  in, pauses, rolls in again... For timed playlists that are not seamless and
+  have at least one play-once screen, the Pi writes **one TEXT file for the
+  whole playlist** and the sign runs it: each screen is its transition page
+  followed by n hold-mode copies of the same message (`_filler`), which
+  replace it invisibly. The next page's transition then plays over the held
+  message (a real transition out) and nothing blanks.
+  - n comes from the sign's own pause per page, `hold_seconds` (config
+    default 4 s, *unverified*), and `transition_seconds` (1 s). The dashboard's
+    Sign timing test shows ten Hold pages "1".."10"; the user times them and
+    the hold is total/9, saved in kv `sign_timing` (overrides config, included
+    in backups; `GET/PUT /api/sign/timing`). Timing is therefore
+    **approximate**, and `snapshot()["rotation"]` estimates the page from the
+    elapsed time (`sign_timed`, `approximate`).
+  - `repeat: true` screens get n copies of their own page instead. Modes in
+    `protocol.CONTINUOUS_MODES`/`CONTINUOUS_SPECIALS` (rotate, automode,
+    clock, canned animations, ...) always loop (`display.loops`).
+  - If the file would exceed `text_file_size`, it falls back to Pi switching;
+    each screen is then padded with hold copies (`_screen_segments`) so the
+    transition still plays once, but the sign blanks between pages.
+  - Assumes a Hold page replacing an identical Hold page is invisible on the
+    sign *(unverified on this unit)*. If it flickers, tick ↻ on the pages.
+- Order of preference for a timed playlist: seamless STRING swaps (exact
+  timing) > sign-run sequence (approximate) > Pi-timed TEXT writes.
 - The rotation is bound to the state object (`_rot_state`). Any new state,
   clear, live update or alert stops it (`_stop_rotation`), and timer
-  callbacks for a stale state are ignored. When an alert ends, the rotation
+  callbacks for a stale state are ignored. A sign-run sequence has no timer. When an alert ends, the rotation
   restarts at page 1. The dynamic ticker (`force=False`) only refreshes the
   current screen's text and does not touch the timer.
 - `snapshot()["rotation"]` = `{index, count, seconds, next_in}` or null.

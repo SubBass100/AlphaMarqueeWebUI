@@ -42,10 +42,18 @@ from .sign import STRING_LABELS, AlphaSign
 # Transitions that can be shown with in-place STRING swaps (no visible effect is lost)
 SEAMLESS_MODES = {"hold", "flash"}
 
+
+def loops(p: Page) -> bool:
+    """True if this page keeps replaying its effect for its whole duration."""
+    mode = p.mode or "hold"
+    return p.repeat or mode in protocol.CONTINUOUS_MODES or (mode == "special" and p.special in protocol.CONTINUOUS_SPECIALS)
+
+
 log = logging.getLogger(__name__)
 
 _state_adapter: TypeAdapter = TypeAdapter(DisplayState)
 STATE_KEY = "last_state"
+TIMING_KEY = "sign_timing"  # dashboard-measured hold/transition seconds (override config)
 
 
 @dataclass
@@ -65,6 +73,21 @@ class _SeamlessPlan:
     key: tuple  # identifies the frame on the sign
     frame: list[str]  # TEXT segments, written once
     step_strings: list[dict[str, str]]  # per screen: slot label -> template text ("" = unused)
+
+
+@dataclass
+class _Sequence:
+    """A timed rotation the sign runs by itself from one TEXT file.
+
+    Each screen is its transition page followed by "filler" copies of the same
+    message in hold mode, so the transition plays once, the message stays up
+    for about the page's seconds, then the next page transitions in over it.
+    Timing comes from the sign's own pause per page, so it is approximate.
+    """
+
+    segments: list[str]
+    est_seconds: list[float]  # estimated time on each screen
+    started_at: float = 0.0
 
 
 @dataclass
@@ -93,11 +116,36 @@ class DisplayManager:
         self._rot_timer: threading.Timer | None = None
         self._rot_next_at = 0.0
         self._rot_plan: _SeamlessPlan | None = None
+        self._rot_seq: _Sequence | None = None
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
         self._listeners: list[Callable[[], None]] = []
         self._persist_timer: threading.Timer | None = None
         self._last_persist = 0.0
+
+    # ------------------------------------------------------------ sign timing
+    def timing(self) -> dict:
+        t = {"hold_seconds": self.cfg.hold_seconds, "transition_seconds": self.cfg.transition_seconds}
+        saved = self.store.get(TIMING_KEY) if self.store is not None else None
+        if isinstance(saved, dict):
+            t.update({k: float(v) for k, v in saved.items() if k in t and v})
+        return t
+
+    def set_timing(self, hold_seconds: float, transition_seconds: float | None = None) -> dict:
+        with self._lock:
+            new = {"hold_seconds": hold_seconds}
+            if transition_seconds is not None:
+                new["transition_seconds"] = transition_seconds
+            if self.store is not None:
+                saved = self.store.get(TIMING_KEY)
+                self.store.set(TIMING_KEY, {**(saved if isinstance(saved, dict) else {}), **new})
+            # a running sign-timed sequence was built from the old timing: rebuild it
+            if self._rot_seq is not None and self._rot_state is not None and not self._alert:
+                state = self._rot_state
+                self._stop_rotation()
+                self._render(state)
+        self._notify()
+        return self.timing()
 
     # ------------------------------------------------------------ listeners
     def add_listener(self, cb: Callable[[], None]) -> None:
@@ -430,15 +478,90 @@ class DisplayManager:
             self._stop_rotation()
             self._rot_state, self._rot_index = state, 0
             self._rot_plan = self._seamless_plan(state)
+            if self._rot_plan is None:
+                self._rot_seq = self._sequence(state)
         elif not force:
-            # dynamic ticker: refresh the current screen only if its text changed
+            # dynamic ticker: refresh only if the text changed
+            if self._rot_seq is not None:
+                return self._write_sequence(state, force=False)
             idx = self._rot_index % len(steps)
             if self._rot_plan:
                 return self._seamless_step(idx)
-            group, _ = steps[idx]
-            return self._write_segments([self._page_segment(p) for p in group], force=False)
+            group, seconds = steps[idx]
+            return self._write_segments(self._screen_segments(group, seconds), force=False)
+        if self._rot_seq is not None:
+            return self._write_sequence(state, force=True)
         self._rot_index %= len(steps)
         return self._show_step(steps)
+
+    # ---- "play the transition once": the sign runs the whole playlist itself
+    def _filler(self, p: Page) -> Page:
+        """The same message, shown with no animation (replaces itself invisibly)."""
+        mode = p.mode if p.mode in SEAMLESS_MODES else "hold"
+        return p.model_copy(update={"mode": mode, "special": None})
+
+    def _sequence(self, state: TextState) -> _Sequence | None:
+        """One TEXT file for the whole timed playlist, or None if it can't be used.
+
+        Used when at least one screen plays its transition once. Every screen is
+        written as [page, filler x n] where n makes it last about its seconds.
+        The sign moves between pages on its own, so a page's transition runs
+        over the previous message (true transition out) and nothing blanks.
+        Falls back (None) when the file would exceed text_file_size.
+        """
+        steps = self._steps(state)
+        if all(any(loops(p) for p in group) for group, _ in steps):
+            return None  # every page wants the old repeating behaviour
+        t = self.timing()
+        hold, trans = t["hold_seconds"], t["transition_seconds"]
+        segments: list[str] = []
+        est: list[float] = []
+        for group, seconds in steps:
+            main = [self._page_segment(p) for p in group]
+            animated = any((p.mode or "hold") not in SEAMLESS_MODES for p in group)
+            if any(loops(p) for p in group):
+                cycle = hold + (trans if animated else 0)
+                n = max(0, round(seconds / cycle) - 1)
+                filler = main
+                first = cycle
+            else:
+                n = max(0, round((seconds - (trans if animated else 0)) / hold) - 1)
+                filler = [self._page_segment(self._filler(p)) for p in group]
+                first, cycle = hold + (trans if animated else 0), hold
+            segments += main + filler * n
+            est.append(round(first + cycle * n, 1))
+        if sum(len(s) for s in segments) > self.cfg.text_file_size:
+            log.info("playlist too long for one TEXT file; the Pi will switch pages (brief blank)")
+            return None
+        return _Sequence(segments, est)
+
+    def _write_sequence(self, state: TextState, force: bool) -> list[Future]:
+        seq = self._sequence(state)
+        if seq is None:  # dynamic text grew past the file size: Pi-timed instead
+            self._rot_seq = None
+            self._rot_index = 0
+            return self._show_step(self._steps(state))
+        if not force and seq.segments == self._text_on_sign:
+            return []
+        seq.started_at = time.time()
+        self._rot_seq = seq
+        return self._write_segments(seq.segments, force=True)
+
+    def _screen_segments(self, group: list[Page], seconds: float) -> list[str]:
+        """One Pi-timed screen. A play-once page is followed by enough hold
+        copies that the sign never loops back to the transition before the Pi
+        switches pages."""
+        main = [self._page_segment(p) for p in group]
+        if any(loops(p) for p in group) or all((p.mode or "hold") in SEAMLESS_MODES for p in group):
+            return main
+        filler = [self._page_segment(self._filler(p)) for p in group]
+        segs = list(main)
+        n = int(seconds / max(self.timing()["hold_seconds"], 0.5)) + 2
+        for _ in range(n):
+            if sum(len(s) for s in segs + filler) > self.cfg.text_file_size:
+                break
+            segs += filler
+        return segs
 
     # ---- seamless (blank-free) rotation via STRING files
     def _seamless_plan(self, state: TextState) -> _SeamlessPlan | None:
@@ -551,7 +674,7 @@ class DisplayManager:
         if self._rot_plan:
             futs = self._seamless_step(self._rot_index)
         else:
-            futs = self._write_segments([self._page_segment(p) for p in group], force=True)
+            futs = self._write_segments(self._screen_segments(group, seconds), force=True)
         if self._rot_timer:
             self._rot_timer.cancel()
         state = self._rot_state
@@ -574,11 +697,30 @@ class DisplayManager:
         if self._rot_timer:
             self._rot_timer.cancel()
         self._rot_timer, self._rot_state, self._rot_index, self._rot_plan = None, None, 0, None
+        self._rot_seq = None
 
     def _rotation_info(self) -> dict | None:
         if self._rot_state is None:
             return None
         steps = self._steps(self._rot_state)
+        seq = self._rot_seq
+        if seq is not None:
+            # the sign runs the playlist: estimate where it is
+            total = sum(seq.est_seconds) or 1
+            t = (time.time() - seq.started_at) % total
+            idx = 0
+            while idx < len(seq.est_seconds) - 1 and t >= seq.est_seconds[idx]:
+                t -= seq.est_seconds[idx]
+                idx += 1
+            return {
+                "index": idx,
+                "count": len(steps),
+                "seconds": seq.est_seconds[idx],
+                "next_in": max(0.0, round(seq.est_seconds[idx] - t, 1)),
+                "seamless": True,
+                "sign_timed": True,
+                "approximate": True,
+            }
         return {
             "index": self._rot_index,
             "count": len(steps),

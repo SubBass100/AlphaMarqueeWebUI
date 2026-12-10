@@ -98,7 +98,8 @@ def test_dynamic_values_refresh_in_place(link, cfg, store):
 
 
 def test_transitions_fall_back_to_text_writes(manager, link):
-    show(manager, Page(text="One", mode="roll_up", duration=5), Page(text="Two", mode="roll_up", duration=5))
+    show(manager, Page(text="One", mode="roll_up", duration=5, repeat=True),
+         Page(text="Two", mode="roll_up", duration=5, repeat=True))
     assert manager.snapshot()["rotation"]["seamless"] is False
     assert payloads(link) == ["AA\x1b e\x1c3One"]
 
@@ -106,29 +107,29 @@ def test_transitions_fall_back_to_text_writes(manager, link):
 def test_mixed_layouts_fall_back(manager, link):
     show(manager, Page(text="T", position="top", duration=5), Page(text="B", position="bottom"),
          Page(text="Solo", duration=5))
-    assert manager.snapshot()["rotation"]["seamless"] is False
+    assert manager._rot_plan is None  # not STRING swaps (sign-run sequence instead)
 
 
 def test_long_text_falls_back(manager, link, cfg):
     show(manager, Page(text="x" * (cfg.sign.string_size + 1), duration=5), Page(text="y", duration=5))
-    assert manager.snapshot()["rotation"]["seamless"] is False
+    assert manager._rot_plan is None  # not STRING swaps (sign-run sequence instead)
 
 
 def test_non_style_tags_fall_back(manager, link):
     show(manager, Page(text="{flash}NOW", duration=5), Page(text="later", duration=5))
-    assert manager.snapshot()["rotation"]["seamless"] is False
+    assert manager._rot_plan is None  # not STRING swaps (sign-run sequence instead)
 
 
 def test_too_many_slots_fall_back(manager, link):
     colors = ["red", "green", "amber", "yellow", "orange", "brown", "dimred", "dimgreen", "rainbow"]
     show(manager, *[Page(text=c, color=c, duration=5) for c in colors])  # 9 slots > pool of 8
-    assert manager.snapshot()["rotation"]["seamless"] is False
+    assert manager._rot_plan is None  # not STRING swaps (sign-run sequence instead)
 
 
 def test_pool_disabled(link, cfg, store):
     sc = cfg.sign.model_copy(update={"string_pool_size": 0})
     m = DisplayManager(AlphaSign(link, sc, cfg.serial), sc, store)
-    m.show(DisplayRequest(pages=[Page(text="A", duration=5), Page(text="B", duration=5)]))
+    m.show(DisplayRequest(pages=[Page(text="A", duration=5, repeat=True), Page(text="B", duration=5, repeat=True)]))
     assert m.snapshot()["rotation"]["seamless"] is False
     assert payloads(link) == ["AA\x1b b\x1c3A"]
     m.shutdown()
