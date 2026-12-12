@@ -118,6 +118,7 @@ async function init() {
     getPlaylist: () => playlist,
     setPlaylist: (pages) => { playlist = pages; editingPage = null; renderPlaylist(); },
     onChange: () => refreshStatus(),
+    getStatus: () => lastStatus,
   });
   for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setTab(b.dataset.tab);
   const topbar = document.querySelector(".topbar");
@@ -402,10 +403,7 @@ function bind() {
     if (!box.classList.contains("hidden")) $("pl-rep-from").focus();
   };
   $("btn-pl-replace").onclick = replaceAnimation;
-  $("btn-clearplaylist").onclick = () => {
-    if (playlist.length && !confirm("Remove every page from the playlist?")) return;
-    playlist = []; editingPage = null; sch.unload(); renderPlaylist();
-  };
+  $("btn-clearplaylist").onclick = () => sch.newPlaylist();
   $("btn-pvplaylist").onclick = async () => {
     if (!playlist.length) return toast("The playlist is empty", true);
     await ab.prefetch(playlist.map((p) => p.anim).filter(Boolean)); // all frames, not just the thumbnail
@@ -1004,6 +1002,7 @@ function renderStatus() {
   }
   renderPresets(s.presets);
   sch.syncFromStatus(s.playlists);
+  sch.renderOnSign(s);
   renderRecent(s.recent || []);
   renderWeather(s.weather);
   renderTiming(s.timing);

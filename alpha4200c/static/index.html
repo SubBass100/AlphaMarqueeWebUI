@@ -169,13 +169,15 @@
         <button type="button" id="btn-addpage">+ Add current as page</button>
         <button type="button" id="btn-pvplaylist">Preview</button>
         <button type="button" id="btn-sendplaylist" class="primary">Send rotation</button>
-        <button type="button" id="btn-clearplaylist" class="ghost">Empty</button>
+        <button type="button" id="btn-clearplaylist" class="ghost"
+                title="Start a new, blank playlist (asks first if this one isn't saved)">New playlist</button>
       </div>
       <div class="pl-saved">
         <div class="card-head">
           <h3>Saved playlists</h3>
           <span id="pl-loaded" class="muted small" role="status"></span>
           <span class="grow"></span>
+          <button type="button" id="btn-pl-new" class="small-btn ghost" title="Start a new, blank playlist">+ New</button>
           <button type="button" id="btn-pl-update" class="small-btn primary hidden">Save</button>
           <button type="button" id="btn-pl-save" class="small-btn">Save as…</button>
         </div>
@@ -188,6 +190,17 @@
 
     <!-- ===================================================== side -->
     <div class="stack">
+      <section class="card switch-card" aria-labelledby="sw-title">
+        <h2 id="sw-title">Switch playlist</h2>
+        <div class="sw-row">
+          <label class="sr-only" for="sw-select">Saved playlist</label>
+          <select id="sw-select"></select>
+          <button type="button" id="btn-sw-show" class="primary" title="Switch the sign to this playlist now">Show on sign</button>
+          <button type="button" id="btn-sw-load" class="ghost" title="Open it in the playlist editor">Edit</button>
+        </div>
+        <p id="sw-now" class="muted small" role="status"></p>
+      </section>
+
       <section class="card alert-card">
         <h2>Timed alert</h2>
         <form id="alert-form" autocomplete="off">

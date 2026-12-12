@@ -280,3 +280,11 @@ body.tab-graphics .preview-card { position: sticky; top: var(--topbar-h, 56px); 
 #schedules li.sch-active { border-color: #3a4380; background: #1d2240; }
 #schedules li.sch-error .meta { color: #ffb4a8; }
 .list .empty.load-error { color: #ffb4a8; justify-content: flex-start; }
+
+/* switch playlist */
+.sw-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sw-row select { flex: 1; min-width: 10em; width: auto; }
+.switch-card #sw-now { margin: 8px 0 0; }
+.on-sign-badge { color: var(--green); font-size: 11px; font-weight: 600; margin-left: 6px; }
+#saved-playlists li.on-sign { border-color: #245c37; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

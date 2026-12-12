@@ -14,8 +14,10 @@ let overview = null; // GET /api/schedules
 let editingRule = null; // id of the rule loaded in the form
 
 // ------------------------------------------------------------------ setup
+let lastStatusRef = null;
 export async function setupSchedule(c) {
   ctx = c;
+  lastStatusRef = c.getStatus;
   const days = $("sch-days");
   DAYS.forEach((d, i) => {
     const l = document.createElement("label");
@@ -40,6 +42,16 @@ export async function setupSchedule(c) {
     await refreshSchedules();
   });
   $("btn-pl-save").onclick = saveAs;
+  $("btn-pl-new").onclick = newPlaylist;
+  $("sw-select").onchange = () => { switchTouched = true; };
+  $("btn-sw-show").onclick = (e) => {
+    const p = saved.find((x) => String(x.id) === $("sw-select").value);
+    if (p) showOnSign(p, e.target);
+  };
+  $("btn-sw-load").onclick = () => {
+    const p = saved.find((x) => String(x.id) === $("sw-select").value);
+    if (p) load(p);
+  };
   $("btn-pl-update").onclick = (e) => ctx.withBusy(e.target, () => saveTo(loaded.id, loaded.name));
   resetForm();
   await Promise.all([refreshPlaylists(), refreshSchedules()]);
@@ -60,6 +72,8 @@ export async function refreshPlaylists() {
   if (loaded && !saved.some((p) => p.id === loaded.id)) loaded = null; // deleted elsewhere
   renderPlaylists();
   fillPlaylistSelect();
+  fillSwitcher();
+  renderOnSign(lastStatusRef?.());
 }
 
 /** "Empty" starts a new playlist: it is no longer the saved one. */
@@ -121,20 +135,19 @@ function renderPlaylists() {
     li.dataset.id = p.id;
     li.innerHTML = `<div class="grow"><div class="name"></div><div class="meta"></div></div>
       <button type="button" class="small-btn" data-act="load" title="Open it in the playlist editor">Load</button>
-      <button type="button" class="small-btn primary" data-act="show" title="Show it on the sign now">Show</button>
+      <button type="button" class="small-btn primary" data-act="show" title="Switch the sign to this playlist now">Show on sign</button>
       <button type="button" class="small-btn ghost" data-act="rm" title="Delete" aria-label="Delete playlist ${p.name}">✕</button>`;
     li.querySelector(".name").textContent = p.name;
+    const badge = document.createElement("span");
+    badge.className = "on-sign-badge hidden";
+    badge.textContent = "● On sign";
+    li.querySelector(".name").append(" ", badge);
     const screens = screensOf(p.pages);
     const used = p.schedules?.length ? ` · in ${p.schedules.length} schedule rule${p.schedules.length > 1 ? "s" : ""}` : "";
     li.querySelector(".meta").textContent = `${screens} page${screens === 1 ? "" : "s"}${used} · ` +
       p.pages.map((pg) => (pg.anim ? "[animation]" : pg.text || "(blank)")).join(" | ");
     li.querySelector("[data-act=load]").onclick = () => load(p);
-    li.querySelector("[data-act=show]").onclick = (e) => ctx.withBusy(e.target, async () => {
-      const r = await ctx.api("POST", `/api/playlists/${p.id}/show`);
-      ctx.applyDisplay(r.display);
-      ctx.toast(r.display.blank ? `“${p.name}” will show when the off time ends`
-        : r.deferred ? `“${p.name}” will show when the alert ends` : `Showing “${p.name}”`);
-    });
+    li.querySelector("[data-act=show]").onclick = (e) => showOnSign(p, e.target);
     li.querySelector("[data-act=rm]").onclick = (e) => {
       const n = p.schedules?.length || 0;
       if (!confirm(`Delete playlist “${p.name}”?` + (n ? `\n${n} schedule rule(s) use it and will stop working.` : ""))) return;
@@ -151,12 +164,74 @@ function renderPlaylists() {
   renderLoaded();
 }
 
+/** Switch the sign to a saved playlist (manual switching). */
+async function showOnSign(p, btn) {
+  await ctx.withBusy(btn, async () => {
+    const r = await ctx.api("POST", `/api/playlists/${p.id}/show`);
+    ctx.applyDisplay(r.display);
+    switchTouched = false;
+    ctx.toast(r.display.blank ? `“${p.name}” will show when the off time ends`
+      : r.deferred ? `“${p.name}” will show when the alert ends` : `The sign now shows “${p.name}”`);
+    ctx.onChange?.();
+  });
+}
+
+// ---- which saved playlist is on the sign (from the status poll's source)
+let onSign = null; // {name, via} or null
+let switchTouched = false; // the user picked something in the switcher: don't override it
+export function renderOnSign(status) {
+  const d = status?.display;
+  const m = /(?:^|\s)(playlist|schedule):(.+)$/.exec(d?.source || "");
+  onSign = m && d.base?.kind === "text" ? { name: m[2], via: d.source.startsWith("mqtt") ? "MQTT"
+    : m[1] === "schedule" ? "the schedule" : "" } : null;
+  const known = onSign && saved.find((p) => p.name === onSign.name);
+  for (const li of document.querySelectorAll("#saved-playlists li[data-id]")) {
+    const on = !!known && Number(li.dataset.id) === known.id;
+    li.classList.toggle("on-sign", on);
+    li.querySelector(".on-sign-badge")?.classList.toggle("hidden", !on);
+  }
+  const now = $("sw-now");
+  if (now) {
+    const blank = d?.blank, alert = d?.alert;
+    now.textContent = !onSign ? "On sign: a message that isn't a saved playlist."
+      : `On sign: “${onSign.name}”${onSign.via ? ` (from ${onSign.via})` : ""}` +
+        (blank ? " · paused for off time" : alert ? " · an alert is showing" : "");
+  }
+  const sel = $("sw-select");
+  if (sel && known && !switchTouched && document.activeElement !== sel) sel.value = String(known.id);
+}
+
+function fillSwitcher() {
+  const sel = $("sw-select");
+  const keep = sel.value;
+  sel.innerHTML = "";
+  if (!saved.length) sel.add(new Option(loadError ? "(couldn't load)" : "(no saved playlists yet)", ""));
+  for (const p of saved) sel.add(new Option(`${p.name} (${screensOf(p.pages)} page${screensOf(p.pages) === 1 ? "" : "s"})`, String(p.id)));
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  $("btn-sw-show").disabled = !saved.length;
+}
+
+/** "New playlist": a blank playlist in the editor (asks first if the current one has unsaved work). */
+export function newPlaylist() {
+  const cur = ctx.getPlaylist();
+  if (hasUnsaved() && !confirm("Start a new, blank playlist? The current one has unsaved changes.\n" +
+      "(Use “Save as…” first to keep it.)")) return false;
+  loaded = null;
+  ctx.setPlaylist([]);
+  renderLoaded();
+  ctx.toast(cur.length ? "New blank playlist. Add pages above, then “Save as…”." : "The playlist is already blank");
+  return true;
+}
+
+function hasUnsaved() {
+  const cur = ctx.getPlaylist();
+  return !!cur.length && (loaded ? isModified() : !saved.some((s) => canon(s.pages) === canon(cur)));
+}
+
 const screensOf = (pages) => pages.filter((pg, i) => !(pg.position === "bottom" && pages[i - 1]?.position === "top")).length;
 
 function load(p) {
-  const cur = ctx.getPlaylist();
-  const unsaved = cur.length && (loaded ? isModified() : !saved.some((s) => canon(s.pages) === canon(cur)));
-  if (unsaved && !confirm(`Replace the current playlist with “${p.name}”? Unsaved changes to it are lost.`)) return;
+  if (hasUnsaved() && !confirm(`Replace the current playlist with “${p.name}”? Unsaved changes to it are lost.`)) return;
   const pages = structuredClone(p.pages);
   loaded = { id: p.id, name: p.name, snapshot: canon(pages) };
   ctx.setPlaylist(pages); // re-renders and autosaves

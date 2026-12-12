@@ -523,8 +523,17 @@ as codes:
 - Dashboard: "Saved playlists" under the playlist. `loaded` = the saved
   playlist open in the editor `{id, name, snapshot}`; "changed" compares a
   canonical JSON of the pages (nulls dropped) with the snapshot. Load replaces
-  the editor's playlist (confirm if unsaved), Empty unloads. In the draft as
-  `schedule.loaded` (+ the rule form as `schedule.form`).
+  the editor's playlist (confirm if unsaved). "New playlist" (`newPlaylist()`,
+  the bottom button and "+ New") blanks the editor and unloads, asking first
+  only when `hasUnsaved()`. In the draft as `schedule.loaded` (+ the rule
+  form as `schedule.form`).
+- "Switch playlist" card (top of the side column): pick a saved playlist,
+  **Show on sign** (`POST /api/playlists/{id}/show`) switches the sign without
+  touching the editor; **Edit** loads it into the editor. `renderOnSign()`
+  works out which saved playlist is on the sign from `display.source`
+  (`playlist:`, `schedule:`, `mqtt playlist:` + name) on every status poll,
+  marks its row "● On sign" and preselects it (unless the user just picked
+  another).
 - Schedule rules: SQLite `schedules` table (`ScheduleIn`): `action`
   `playlist` (`playlist` stored as the **id**, given as id or name) or `off`
   (`time` .. `until`; until <= time ends the next day), `days` 0=Mon..6=Sun,

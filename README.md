@@ -125,8 +125,11 @@ curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \
 ### Saved playlists and the schedule
 
 Under the playlist, **Save as…** stores it on the Pi by name; **Load** opens a
-saved one in the editor (edit it, then **Save “name”**), **Show** puts it on
-the sign. The **Schedule** card runs on the Pi (its clock and timezone, so
+saved one in the editor (edit it, then **Save “name”**), **Show on sign** puts
+it on the sign, and **New playlist** starts a blank one. To switch the sign
+between playlists by hand, use the **Switch playlist** card at the top of the
+right column: pick one and press **Show on sign** (the playlist you're editing
+is left alone). The one showing now is marked **● On sign**. The **Schedule** card runs on the Pi (its clock and timezone, so
 check `timedatectl`), even with no browser open:
 
 - **Show a playlist**: on the chosen days at a time, show a saved playlist.
