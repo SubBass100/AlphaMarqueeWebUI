@@ -24,9 +24,10 @@ from .display import DisplayManager, Result
 from .dynamic import TOKEN_NAMES, Resolver
 from . import graphics_format, imageimport
 from .graphics import GraphicsLibrary
-from .models import AlertRequest, DisplayRequest, IconIn, Preset, PresetIn
+from .models import AlertRequest, DisplayRequest, IconIn, PlaylistIn, Preset, PresetIn, ScheduleIn
 from .mqtt_bridge import MqttBridge
 from .presets import DuplicateName, Store
+from .scheduler import Scheduler
 from .sign import AlphaSign
 from .transport import SerialLink
 from .weather import WeatherError, WeatherService
@@ -46,6 +47,7 @@ class Services:
     mqtt: MqttBridge
     weather: WeatherService
     resolver: Resolver
+    scheduler: Scheduler = None  # type: ignore[assignment]
 
     def status(self) -> dict:
         return {
@@ -56,6 +58,7 @@ class Services:
             "weather": self.weather.snapshot(),
             "storage": {"db_path": str(Path(self.cfg.data_dir) / "alpha4200c.db")},
             "presets": [p.model_dump() for p in self.store.list_presets()],
+            "playlists": [{"id": g["id"], "name": g["name"]} for g in self.store.list_graphics("playlist")],
             "recent": self.store.list_recent(),
             "limits": {
                 "text_file_size": self.cfg.sign.text_file_size,
@@ -87,6 +90,7 @@ def build_services(cfg: AppConfig) -> Services:
     svc.mqtt = MqttBridge(cfg.mqtt, manager, store, svc.status)
     manager.add_listener(svc.mqtt.publish_status)
     link.on_reconnect = manager.reinit
+    svc.scheduler = Scheduler(store, manager)
     return svc
 
 
@@ -134,6 +138,8 @@ class BackupIn(BaseModel):
     sign_timing: dict | None = None
     icons: list[dict] | None = Field(None, max_length=1000)
     animations: list[dict] | None = Field(None, max_length=1000)
+    playlists: list[dict] | None = Field(None, max_length=1000)
+    schedules: list[dict] | None = Field(None, max_length=1000)
 
 
 class ImageIn(BaseModel):
@@ -178,10 +184,12 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
         svc.weather.start()
         svc.manager.initialize()
         svc.manager.start_ticker()
+        svc.scheduler.start()  # first tick now: blank if inside an off period, catch up a missed playlist
         svc.mqtt.start()
         log.info("serial target: %s (%s)", svc.link.target, cfg.serial.port)
         yield
         svc.mqtt.stop()
+        svc.scheduler.stop()
         svc.weather.stop()
         svc.manager.shutdown()
         svc.link.stop()
@@ -276,6 +284,9 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             "sign_timing": svc.manager.timing(),
             "icons": [{"name": g["name"], "data": g["data"]} for g in svc.store.list_graphics("icon")],
             "animations": [{"name": g["name"], "data": g["data"]} for g in svc.store.list_graphics("animation")],
+            "playlists": [{"name": g["name"], "pages": g["data"]["pages"]} for g in svc.store.list_graphics("playlist")],
+            # playlist by name, so a restore on a new database links up again
+            "schedules": [_schedule_export(r) for r in svc.store.list_schedules()],
         }
         stamp = time.strftime("%Y%m%d-%H%M")
         return Response(
@@ -327,6 +338,22 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
             norm.pop("name", None)
             svc.store.upsert_graphic("animation", name, norm)
             restored_graphics += 1
+        for item in body.playlists or []:
+            try:
+                pl = PlaylistIn.model_validate(item)
+            except Exception:
+                continue
+            svc.store.upsert_graphic("playlist", pl.name, {"pages": _pages_json(pl)})
+            restored_graphics += 1
+        existing = {_schedule_key(r) for r in svc.store.list_schedules()}
+        for item in body.schedules or []:
+            try:
+                data = _schedule_data(ScheduleIn.model_validate(item))
+            except Exception:
+                continue  # e.g. its playlist isn't in this backup
+            if _schedule_key(data) not in existing:
+                svc.store.create_schedule(data)
+                existing.add(_schedule_key(data))
         st = body.sign_timing
         if isinstance(st, dict):
             try:
@@ -579,6 +606,137 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
     @app.get("/api/debug/packets")
     async def packets():
         return list(reversed(svc.link.history()))
+
+    # ------------------------------------------------------------ saved playlists
+    def _pages_json(pl: PlaylistIn) -> list[dict]:
+        return [p.model_dump(exclude_none=True) for p in pl.pages]
+
+    def _playlist_out(g: dict) -> dict:
+        pages = g["data"]["pages"]
+        return {"id": g["id"], "name": g["name"], "pages": pages, "count": len(pages),
+                "updated_at": g["updated_at"],
+                "schedules": [r["id"] for r in svc.store.list_schedules() if str(r.get("playlist")) == str(g["id"])]}
+
+    def _find_playlist(ref) -> dict:
+        g = svc.store.find_graphic("playlist", ref)
+        if not g:
+            raise HTTPException(404, f"no saved playlist {ref!r}")
+        return g
+
+    @app.get("/api/playlists")
+    async def list_playlists():
+        return [_playlist_out(g) for g in svc.store.list_graphics("playlist")]
+
+    @app.post("/api/playlists", status_code=201)
+    async def create_playlist(body: PlaylistIn):
+        """Save a named playlist: {"name": "Morning", "pages": [...]} (same pages as /api/display)."""
+        try:
+            g = svc.store.create_graphic("playlist", body.name, {"pages": _pages_json(body)})
+        except DuplicateName as exc:
+            raise HTTPException(409, f"a playlist named {body.name!r} already exists") from exc
+        svc.mqtt.publish_status()
+        return _playlist_out(g)
+
+    @app.get("/api/playlists/{ref}")
+    async def get_playlist(ref: str):
+        """By id or name."""
+        return _playlist_out(_find_playlist(ref))
+
+    @app.put("/api/playlists/{gid}")
+    async def update_playlist(gid: int, body: PlaylistIn):
+        try:
+            g = svc.store.update_graphic("playlist", gid, body.name, {"pages": _pages_json(body)})
+        except DuplicateName as exc:
+            raise HTTPException(409, f"a playlist named {body.name!r} already exists") from exc
+        if not g:
+            raise HTTPException(404, "playlist not found")
+        svc.mqtt.publish_status()
+        return _playlist_out(g)
+
+    @app.delete("/api/playlists/{gid}", status_code=204)
+    async def delete_playlist(gid: int):
+        """Schedule rules that use it stay, and report the playlist as deleted."""
+        if not svc.store.delete_graphic("playlist", gid):
+            raise HTTPException(404, "playlist not found")
+        svc.mqtt.publish_status()
+
+    @app.post("/api/playlists/{ref}/show")
+    async def show_playlist(ref: str):
+        """Show a saved playlist (by id or name) on the sign."""
+        g = _find_playlist(ref)
+        req = DisplayRequest(pages=g["data"]["pages"])
+        result = svc.manager.show(req, source=f"playlist:{g['name']}")
+        await run_in_threadpool(svc.store.add_recent, req.model_dump(exclude_none=True, exclude_defaults=True))
+        return await _respond(result)
+
+    # ------------------------------------------------------------ schedule
+    def _schedule_data(body: ScheduleIn) -> dict:
+        data = body.model_dump()
+        if body.action == "playlist":
+            g = svc.store.find_graphic("playlist", body.playlist)
+            if not g:
+                raise HTTPException(422, f"no saved playlist {body.playlist!r}")
+            data["playlist"] = g["id"]  # by id: renaming the playlist doesn't break the rule
+        data.update(last_run=None, last_error=None)
+        return data
+
+    def _schedule_key(r: dict) -> tuple:
+        return (r.get("action", "playlist"), str(r.get("playlist")), tuple(r["days"]), r["time"], r.get("until"))
+
+    def _schedule_export(r: dict) -> dict:
+        out = {k: r.get(k) for k in ("action", "days", "time", "until", "enabled", "name")}
+        if r.get("action", "playlist") == "playlist":
+            g = svc.store.find_graphic("playlist", r.get("playlist"))
+            out["playlist"] = g["name"] if g else r.get("playlist")
+        return out
+
+    @app.get("/api/schedules")
+    async def list_schedules():
+        """Rules with next run, plus the Pi's clock and whether an off period is active."""
+        return svc.scheduler.overview()
+
+    @app.post("/api/schedules", status_code=201)
+    async def create_schedule(body: ScheduleIn):
+        r = svc.store.create_schedule(_schedule_data(body))
+        await run_in_threadpool(svc.scheduler.tick)  # an off period that covers now starts at once
+        return svc.scheduler.describe(svc.store.get_schedule(r["id"]))
+
+    @app.put("/api/schedules/{sid}")
+    async def update_schedule(sid: int, body: ScheduleIn):
+        old = svc.store.get_schedule(sid)
+        if not old:
+            raise HTTPException(404, "schedule rule not found")
+        data = _schedule_data(body)
+        if _schedule_key(old) == _schedule_key(data):  # only renamed / toggled: keep its history
+            data.update(last_run=old.get("last_run"), last_error=old.get("last_error"))
+        svc.store.update_schedule(sid, data)
+        await run_in_threadpool(svc.scheduler.tick)
+        return svc.scheduler.describe(svc.store.get_schedule(sid))
+
+    @app.delete("/api/schedules/{sid}", status_code=204)
+    async def delete_schedule(sid: int):
+        if not svc.store.delete_schedule(sid):
+            raise HTTPException(404, "schedule rule not found")
+        await run_in_threadpool(svc.scheduler.tick)  # deleting the active off period turns the sign back on
+
+    @app.post("/api/schedules/{sid}/run")
+    async def run_schedule(sid: int):
+        """Run a playlist rule now (also a good test)."""
+        r = svc.store.get_schedule(sid)
+        if not r:
+            raise HTTPException(404, "schedule rule not found")
+        if r.get("action") == "off":
+            raise HTTPException(422, "off periods follow the clock; use /api/schedules/wake to end one early")
+        err = await run_in_threadpool(svc.scheduler.run_rule, r)
+        if err:
+            raise HTTPException(422, err)
+        return await _respond(Result([]))
+
+    @app.post("/api/schedules/wake")
+    async def wake():
+        """End the current off period early (the sign shows its message again until the next off period)."""
+        woke = await run_in_threadpool(svc.scheduler.wake)
+        return {"ok": True, "woke": woke, "display": svc.manager.snapshot()}
 
     # ------------------------------------------------------------ presets
     @app.get("/api/presets", response_model=list[Preset])

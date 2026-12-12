@@ -223,6 +223,59 @@ class Preset(PresetIn):
     updated_at: float
 
 
+# ----------------------------------------------------------------- saved playlists + schedule
+class PlaylistIn(BaseModel):
+    """A named rotation playlist (the dashboard's playlist pages)."""
+
+    name: str = Field(..., min_length=1, max_length=64)
+    pages: list[Page] = Field(..., min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _graphic_name(v)
+
+
+_HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class ScheduleIn(BaseModel):
+    """Weekly rule (the Pi's local clock):
+    - action "playlist": on these days at `time`, show a saved playlist;
+    - action "off": blank the sign from `time` until `until` (an `until` at or
+      before `time` ends the next day, e.g. 23:00-06:30). `days` are the days
+      the off period starts."""
+
+    action: Literal["playlist", "off"] = "playlist"
+    playlist: str | int | None = Field(None, description="saved playlist id or name (action playlist)")
+    days: list[int] = Field(..., min_length=1, max_length=7, description="0 = Monday ... 6 = Sunday")
+    time: str = Field(..., pattern=_HHMM, description="HH:MM, 24-hour")
+    until: str | None = Field(None, pattern=_HHMM, description="HH:MM end of an off period")
+    enabled: bool = True
+    name: str = Field("", max_length=64)
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[int]) -> list[int]:
+        if any(d < 0 or d > 6 for d in v):
+            raise ValueError("days are 0 (Monday) to 6 (Sunday)")
+        return sorted(set(v))
+
+    @model_validator(mode="after")
+    def _action(self):
+        if self.action == "playlist":
+            if self.playlist in (None, ""):
+                raise ValueError("a playlist rule needs \"playlist\" (id or name)")
+            self.until = None
+        else:
+            if not self.until:
+                raise ValueError("an off period needs \"until\" (HH:MM)")
+            if self.until == self.time:
+                raise ValueError("\"until\" must differ from \"time\"")
+            self.playlist = None
+        return self
+
+
 # ----------------------------------------------------------------- graphics
 def _graphic_name(v: str) -> str:
     v = v.strip()

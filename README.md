@@ -25,7 +25,8 @@ ALPHA_SERIAL_MODE=mock .venv/bin/python -m alpha4200c
 ## Your data is kept on the Pi
 
 Presets, recent messages, the weather location, what's on the sign, and the
-dashboard's editor (including the rotation playlist and its seconds) are all
+dashboard's editor (including the rotation playlist and its seconds), saved
+playlists and schedule rules are all
 saved on the Pi in `data/alpha4200c.db`. They survive reboots, service
 restarts, `git pull` updates and browser reloads, and every device sees the
 same thing. Use **Download backup / Restore backup** in the Sign card before
@@ -60,6 +61,14 @@ Interactive docs are at `/docs`.
 | GET/PUT/DELETE | `/api/animations/{id}` | read (with a `sign` fit report) / update / delete |
 | GET | `/api/animations/{id}/export` | portable `alpha-anim` JSON |
 | POST | `/api/graphics/import-image` | GIF/PNG (base64) → `alpha-anim` document with a preview: fit/fill/stretch, scale, offset, brightness threshold, invert, max frames. Saves nothing |
+| GET/POST | `/api/playlists` | saved playlists: list / save `{"name","pages":[...]}` (pages as in `/api/display`) |
+| GET | `/api/playlists/{id or name}` | one saved playlist |
+| PUT/DELETE | `/api/playlists/{id}` | rename or replace its pages / delete |
+| POST | `/api/playlists/{id or name}/show` | show a saved playlist now |
+| GET/POST | `/api/schedules` | schedule rules (+ the Pi's clock, whether the sign is off now) / add a rule (see below) |
+| PUT/DELETE | `/api/schedules/{id}` | change / delete a rule |
+| POST | `/api/schedules/{id}/run` | run a playlist rule now |
+| POST | `/api/schedules/wake` | end the current off time early |
 | POST | `/api/playlist/plan` | same body as `/api/display`; dry run that says how a playlist would play (`seamless`, `sequence` = the sign runs it, `pi` = the Pi switches pages with a brief blank, `invalid`) and why. Sends nothing |
 | POST | `/api/graphics/validate` | check an `alpha-anim` JSON document; returns errors (with frame/row/column), warnings, stats and a preview. Saves nothing |
 
@@ -112,6 +121,33 @@ curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \
   warns when it has to fall back to switching pages itself (brief blank
   between pages): too many pages for the sign's text memory, or more
   different animation frames than `sign.anim_pool_size`.
+
+### Saved playlists and the schedule
+
+Under the playlist, **Save as…** stores it on the Pi by name; **Load** opens a
+saved one in the editor (edit it, then **Save “name”**), **Show** puts it on
+the sign. The **Schedule** card runs on the Pi (its clock and timezone, so
+check `timedatectl`), even with no browser open:
+
+- **Show a playlist**: on the chosen days at a time, show a saved playlist.
+  If the Pi was off at that moment, it catches up when it starts (only the
+  latest missed rule, within 24 hours).
+- **Off time (blank)**: the sign is blank from one time until another; an end
+  time earlier than the start ends the next morning (e.g. 23:00–06:30).
+  Messages and playlists sent meanwhile are kept and appear when the off time
+  ends; alerts still show. **Turn on now** ends the current off time early.
+
+```bash
+curl -X POST localhost:8080/api/playlists -H 'Content-Type: application/json' \
+  -d '{"name":"Morning","pages":[{"text":"GOOD MORNING","duration":5},{"text":"{green}OPEN","duration":5}]}'
+curl -X POST localhost:8080/api/playlists/Morning/show
+# weekdays at 07:00 show "Morning" (days: 0 = Monday ... 6 = Sunday)
+curl -X POST localhost:8080/api/schedules -H 'Content-Type: application/json' \
+  -d '{"playlist":"Morning","days":[0,1,2,3,4],"time":"07:00"}'
+# blank every night 23:00-06:30
+curl -X POST localhost:8080/api/schedules -H 'Content-Type: application/json' \
+  -d '{"action":"off","days":[0,1,2,3,4,5,6],"time":"23:00","until":"06:30","name":"Night"}'
+```
 
 Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
 `{rainbow}` `{mix}`, fonts `{5high}` `{7high}` `{10high}` `{full}`, plus
@@ -194,10 +230,12 @@ Set `mqtt.enabled: true` (or `ALPHA_MQTT_ENABLED=true`). The topics use the
 | `<base>/alert` | plain text (default duration), or `/api/alert` JSON |
 | `<base>/clear` | anything |
 | `<base>/preset` | preset id or name |
+| `<base>/playlist` | saved playlist id or name (shows it now) |
 | `<base>/status` | *published*, retained JSON state |
 | `<base>/availability` | *published*, `online` / `offline` (LWT) |
 
 ```bash
 mosquitto_pub -t alpha4200c/live -m '12:34'
+mosquitto_pub -t alpha4200c/playlist -m 'Morning'
 mosquitto_pub -t alpha4200c/alert -m '{"text":"WASHER DONE","seconds":30,"color":"green"}'
 ```

@@ -35,6 +35,7 @@ h3 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); text-transform: u
 .pill.ok { color: var(--green); border-color: #245c37; }
 .pill.warn { color: var(--accent); border-color: #6b4a10; }
 .pill.bad { color: var(--red); border-color: #6b231c; }
+.pill.off { color: #cfd6ff; background: #1d2240; border-color: #3a4380; }
 .pill.alert { color: #fff; background: #b3261e; border-color: #b3261e; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .65; } }
 
@@ -252,3 +253,29 @@ summary { cursor: pointer; font-weight: 600; }
 /* on the graphics tab the preview stays in view while you draw */
 body.tab-graphics .preview-card { position: sticky; top: var(--topbar-h, 56px); z-index: 5; }
 #anim-card { margin-top: 0; }
+
+/* saved playlists + schedule */
+.pl-saved { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pl-saved .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pl-saved .card-head h3 { margin: 0; }
+.pl-saved .grow { flex: 1; }
+.pl-saved code { font-size: 11px; }
+.sch-off { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 0 0 8px;
+  padding: 6px 10px; border-radius: 7px; color: #cfd6ff; background: #1d2240; border: 1px solid #3a4380; }
+.sch-form { margin-top: 10px; }
+.sch-form .sch-kind { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.sch-form .sch-kind label { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text); }
+.sch-form .sch-kind input, .sch-on input { width: auto; margin: 0; }
+.sch-days-box { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px 8px; margin: 6px 0 8px; }
+.sch-days-box legend { color: var(--muted); font-size: 12px; padding: 0 4px; }
+.sch-days { display: flex; gap: 4px; flex-wrap: wrap; }
+.sch-days .day { display: flex; align-items: center; }
+.sch-days .day input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.sch-days .day span { display: inline-block; min-width: 38px; text-align: center; padding: 5px 4px; border-radius: 6px;
+  border: 1px solid var(--line); cursor: pointer; font-size: 12px; user-select: none; }
+.sch-days .day input:checked + span { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+.sch-days .day input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sch-quick { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.sch-on { display: flex; align-items: center; }
+#schedules li.sch-active { border-color: #3a4380; background: #1d2240; }
+#schedules li.sch-error .meta { color: #ffb4a8; }

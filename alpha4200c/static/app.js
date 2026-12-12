@@ -1,6 +1,7 @@
 import { LedMatrix, animLine, rasterize, stateToProgram, withIcon } from "./preview.js";
 import * as gfx from "./graphics.js";
 import * as ab from "./animbuilder.js";
+import * as sch from "./schedule.js";
 
 const $ = (id) => document.getElementById(id);
 const api = async (method, path, body) => {
@@ -102,6 +103,13 @@ async function init() {
     send: (req, btn) => send(req, btn),
     onLibrary: () => { updateSignPreview(true); renderPlaylist(); },
     onEdit: () => graphicsPreview("anim"),
+  });
+  await sch.setupSchedule({
+    api, toast, withBusy, applyDisplay: (d) => applyDisplay(d),
+    scheduleDraftSave: () => scheduleDraftSave(),
+    getPlaylist: () => playlist,
+    setPlaylist: (pages) => { playlist = pages; editingPage = null; renderPlaylist(); },
+    onChange: () => refreshStatus(),
   });
   for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setTab(b.dataset.tab);
   const topbar = document.querySelector(".topbar");
@@ -388,7 +396,7 @@ function bind() {
   $("btn-pl-replace").onclick = replaceAnimation;
   $("btn-clearplaylist").onclick = () => {
     if (playlist.length && !confirm("Remove every page from the playlist?")) return;
-    playlist = []; editingPage = null; renderPlaylist();
+    playlist = []; editingPage = null; sch.unload(); renderPlaylist();
   };
   $("btn-pvplaylist").onclick = async () => {
     if (!playlist.length) return toast("The playlist is empty", true);
@@ -501,6 +509,7 @@ const cssOf = (name) => {
 
 function renderPlaylist() {
   scheduleDraftSave();
+  sch.playlistChanged();
   const ol = $("playlist");
   ol.innerHTML = "";
   renderReplaceControl();
@@ -937,6 +946,7 @@ function renderTiming(t) {
     `(transitions take about ${t.transition_seconds}s; fast animation frames about ${t.nohold_seconds}s).`;
 }
 
+let lastOff = null;
 function pill(el, text, cls) { el.textContent = text; el.className = `pill ${cls}`; }
 
 function renderStatus() {
@@ -952,10 +962,18 @@ function renderStatus() {
   const a = s.display.alert;
   $("pill-alert").classList.toggle("hidden", !a);
   if (a) $("pill-alert").textContent = `ALERT ${Math.ceil(a.remaining)}s`;
+  const off = s.display.blank;
+  $("pill-off").classList.toggle("hidden", !off);
+  if (off) {
+    $("pill-off").textContent = off.until
+      ? `OFF until ${new Date(off.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "OFF";
+  }
+  if (!!off !== !!lastOff) sch.refreshSchedules(); // the off period started or ended
+  lastOff = off;
 
   const sh = s.display.showing;
   const desc = sh.kind === "text" ? sh.pages.map((p) => p.text).join(" | ")
-    : sh.kind === "live" ? sh.lines.join(" / ") : "(blank)";
+    : sh.kind === "live" ? sh.lines.join(" / ") : off && !a ? "(blank: scheduled off time)" : "(blank)";
   const rows = [
     ["Showing", `${a ? "ALERT: " : ""}${sh.kind}: ${desc}`],
     ["Source", a ? a.source : s.display.source],
@@ -977,6 +995,7 @@ function renderStatus() {
     dl.append(dt, dd);
   }
   renderPresets(s.presets);
+  sch.syncFromStatus(s.playlists);
   renderRecent(s.recent || []);
   renderWeather(s.weather);
   renderTiming(s.timing);
@@ -1174,6 +1193,7 @@ function collectDraft() {
     iconPicker: gfx.pickerDraft(),
     iconEditor: gfx.iconEditorDraft(),
     animBuilder: ab.builderDraft(),
+    schedule: sch.draft(),
     tab: currentTab,
     editingPresetId: editingPreset?.id ?? null,
     editingPageIndex: editingPage ? playlist.indexOf(editingPage) : null,
@@ -1237,6 +1257,7 @@ function applyDraft(d) {
     gfx.applyPickerDraft(d.iconPicker);
     gfx.applyIconEditorDraft(d.iconEditor);
     ab.applyBuilderDraft(d.animBuilder);
+    sch.applyDraft(d.schedule);
     // a link to #graphics / #messages wins over the saved tab
     const hashTab = location.hash.slice(1);
     setTab(["messages", "graphics"].includes(hashTab) ? hashTab : d.tab, { save: false });

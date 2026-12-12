@@ -12,7 +12,8 @@ marquee over RS-485 and exposes it through:
 
 - a FastAPI REST API (`/api/...`)
 - a vanilla HTML/CSS/JS dashboard with a 200x16 LED preview (served at `/`)
-- an MQTT bridge (`<base>/text|live|alert|clear|preset` in, `<base>/status` out)
+- an MQTT bridge (`<base>/text|live|alert|clear|preset|playlist` in, `<base>/status` out)
+- a weekly scheduler (saved playlists at set times, "off" time that blanks the sign)
 
 ```
 alpha4200c/            Python package
@@ -25,6 +26,7 @@ alpha4200c/            Python package
   models.py            pydantic request/state models
   presets.py           SQLite preset store + key/value store (last state)
   mqtt_bridge.py       paho-mqtt v2 client
+  scheduler.py         Scheduler thread: playlist rules + off periods (Pi local clock, injectable)
   api.py               FastAPI app factory + routes + static UI
   config.py            config.yaml + .env + ALPHA_* env overrides
   graphics.py          Picture, built-in icons, GraphicsLibrary, PictureSlots (upload cache), anim_program
@@ -32,7 +34,8 @@ alpha4200c/            Python package
   bitmapfont.py        5/7/10-high bitmap fonts for "over" text baked into frames
   imageimport.py       GIF/PNG -> alpha-anim frames (Pillow)
   static/              index.html, style.css, app.js, preview.js (LED simulator),
-                       graphics.js (icons, import/export), pixeleditor.js, animbuilder.js
+                       graphics.js (icons, import/export), pixeleditor.js, animbuilder.js,
+                       schedule.js (saved playlists + Schedule card)
 scripts/setup_pi.sh    creates .venv, installs deps, optional systemd install
 scripts/send_raw.py    CLI for hardware debugging (bypasses the web service)
 deploy/                systemd unit + optional udev rule
@@ -508,6 +511,47 @@ as codes:
     and any non-top/bottom position. "Send rotation" commits an open edit
     first. `editingPageIndex` is part of the autosaved draft.
 
+## Saved playlists and the schedule (`scheduler.py`, `static/schedule.js`)
+
+- Saved playlists: `graphics` table, kind `playlist`, data `{"pages": [...]}`
+  (`PlaylistIn`: name not all digits, 1-200 pages). `GET/POST
+  /api/playlists`, `GET /api/playlists/{id-or-name}`, `PUT/DELETE
+  /api/playlists/{id}`, `POST /api/playlists/{id-or-name}/show` (source
+  `playlist:<name>`), MQTT `<base>/playlist` (id or name, or JSON
+  `{"id"}`/`{"name"}`; source `mqtt playlist:<name>`). `GET /api/status`
+  lists `playlists` (id, name) so other dashboards notice changes.
+- Dashboard: "Saved playlists" under the playlist. `loaded` = the saved
+  playlist open in the editor `{id, name, snapshot}`; "changed" compares a
+  canonical JSON of the pages (nulls dropped) with the snapshot. Load replaces
+  the editor's playlist (confirm if unsaved), Empty unloads. In the draft as
+  `schedule.loaded` (+ the rule form as `schedule.form`).
+- Schedule rules: SQLite `schedules` table (`ScheduleIn`): `action`
+  `playlist` (`playlist` stored as the **id**, given as id or name) or `off`
+  (`time` .. `until`; until <= time ends the next day), `days` 0=Mon..6=Sun,
+  `enabled`, `name`; the scheduler writes `last_run`/`last_error` with
+  `update_schedule(touch=False)` (keeps `updated_at`). `GET /api/schedules`
+  = `{now, weekday, off, rules: [... + days_label, next_run, active, woken,
+  playlist_name, missing]}`; `POST /api/schedules/{id}/run`, `POST
+  /api/schedules/wake`. Create/update/delete tick the scheduler at once.
+- `Scheduler.tick()` (every 15 s, and at startup):
+  - Off periods come from the clock alone (a reboot at night comes back
+    blank). Inside an enabled window -> `DisplayManager.set_blank(reason,
+    until)`; outside all -> `set_blank(None)`. "Turn on now" stores kv
+    `schedule_wake` `{at, until}`: windows that had started by `at`, of rules
+    not edited since, are skipped until they end.
+  - Playlist rules fire once per start: latest start <= now, newer than
+    `last_run` and the rule's `updated_at` (no retroactive firing for a new or
+    edited rule), at most `CATCHUP` (24 h) old. If several are due (Pi was
+    off), only the latest plays; the others are marked handled.
+  - Tests use a fake clock (`Scheduler(now=...)`) and call `tick()`.
+- `DisplayManager` blank (off time): `_render()` sends the clear frame
+  instead of any non-alert state (stops rotation/animation timers; `force=
+  False`, so no repeat writes). `_commit` while blank keeps the new state and
+  reports `deferred`. An alert still draws; when it ends the sign goes blank
+  again. `set_blank(None)` redraws the base state (a rotation restarts at
+  page 1). `snapshot()["blank"]` = `{reason, since, until}`, and `showing` is
+  clear while blank; the dashboard shows an OFF pill.
+
 ## Persistence (nothing the user makes may be lost on reboot/update)
 
 Everything lives in one SQLite file, `<data_dir>/alpha4200c.db` (path shown in
@@ -521,6 +565,9 @@ Everything lives in one SQLite file, `<data_dir>/alpha4200c.db` (path shown in
 | Recent sent messages (20, de-duplicated; consecutive live updates collapse) | kv `recent` (`GET/DELETE /api/recent`, also in status) | on every `POST /api/display` |
 | Weather location + units | kv `weather_location` | on set |
 | Icons and animations | `graphics` table (kind, name, data JSON), in backups | on save |
+| Saved playlists | `graphics` table, kind `playlist`, in backups | on save |
+| Schedule rules | `schedules` table, in backups (playlist by name; restore merges, no duplicates) | on change, and `last_run` when a rule fires |
+| "Turn on now" during off time | kv `schedule_wake` | on wake |
 
 Rules:
 - The **browser keeps no state of its own**. Any new UI state that the user
@@ -545,7 +592,8 @@ seconds, then redraws the base state. While an alert is active, normal and live
 updates **change the saved base state but are not drawn**. They appear when the
 alert ends. A new alert replaces the current one and restarts its timer.
 `DELETE /api/alert` ends the alert early. Alerts are redrawn by the app; the
-sign's priority TEXT file (`0`) is not used.
+sign's priority TEXT file (`0`) is not used. Alerts also show during
+scheduled off time; when the alert ends the sign goes blank again.
 
 ## Local development workflow
 

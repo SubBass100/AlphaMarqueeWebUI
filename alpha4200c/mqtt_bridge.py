@@ -7,6 +7,7 @@ Subscribes (payload = plain text or JSON):
   <base>/alert   plain text (default duration) or AlertRequest JSON
   <base>/clear   any payload
   <base>/preset  preset id or name
+  <base>/playlist  saved playlist id or name (or JSON {"id": ...} / {"name": ...})
 Publishes:
   <base>/status        retained JSON snapshot on every change
   <base>/availability  retained "online" / "offline" (LWT)
@@ -35,7 +36,7 @@ except ImportError:  # pragma: no cover
 
 
 class MqttBridge:
-    TOPICS = ("text", "live", "alert", "clear", "preset")
+    TOPICS = ("text", "live", "alert", "clear", "preset", "playlist")
 
     def __init__(self, cfg: MqttConfig, manager: DisplayManager, store, status_fn: Callable[[], dict]):
         self.cfg = cfg
@@ -178,5 +179,11 @@ class MqttBridge:
             if not preset:
                 raise ValueError(f"no preset {key!r}")
             self.manager.show(preset.request, source=f"mqtt preset:{preset.name}")
+        elif topic == "playlist":
+            key = str(data.get("id") or data.get("name")) if isinstance(data, dict) else data
+            pl = self.store.find_graphic("playlist", key)
+            if not pl:
+                raise ValueError(f"no saved playlist {key!r}")
+            self.manager.show(DisplayRequest(pages=pl["data"]["pages"]), source=f"mqtt playlist:{pl['name']}")
         else:
             log.debug("ignoring topic %s", topic)

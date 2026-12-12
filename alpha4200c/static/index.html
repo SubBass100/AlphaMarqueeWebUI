@@ -13,6 +13,7 @@
     <span id="pill-serial" class="pill">Serial …</span>
     <span id="pill-mqtt" class="pill">MQTT …</span>
     <span id="pill-alert" class="pill alert hidden">Alert</span>
+    <span id="pill-off" class="pill off hidden" title="Scheduled off time: the sign is blank">Off</span>
   </div>
 </header>
 
@@ -170,6 +171,19 @@
         <button type="button" id="btn-sendplaylist" class="primary">Send rotation</button>
         <button type="button" id="btn-clearplaylist" class="ghost">Empty</button>
       </div>
+      <div class="pl-saved">
+        <div class="card-head">
+          <h3>Saved playlists</h3>
+          <span id="pl-loaded" class="muted small" role="status"></span>
+          <span class="grow"></span>
+          <button type="button" id="btn-pl-update" class="small-btn primary hidden">Save</button>
+          <button type="button" id="btn-pl-save" class="small-btn">Save as…</button>
+        </div>
+        <ul id="saved-playlists" class="list presets"></ul>
+        <p class="muted small">Show a saved playlist from here, from the schedule, with
+          <code>POST /api/playlists/&lt;name&gt;/show</code>, or by publishing its name to MQTT
+          <code>&lt;base&gt;/playlist</code>.</p>
+      </div>
     </section>
 
     <!-- ===================================================== side -->
@@ -188,6 +202,44 @@
             <button type="button" id="btn-alert-cancel" class="ghost">End alert</button>
           </div>
           <p class="muted small">Overrides the sign, then restores what was there before. Updates sent during an alert are shown after it ends.</p>
+        </form>
+      </section>
+
+      <section class="card" id="schedule-card">
+        <div class="card-head"><h2>Schedule <small id="sch-clock"></small></h2></div>
+        <div id="sch-off" class="sch-off hidden" role="status">
+          <span id="sch-off-text"></span>
+          <button type="button" id="btn-sch-wake" class="small-btn">Turn on now</button>
+        </div>
+        <ul id="schedules" class="list presets"></ul>
+        <form id="sch-form" class="sch-form" autocomplete="off" onsubmit="return false">
+          <div class="sch-kind" role="radiogroup" aria-label="Rule type">
+            <label><input type="radio" name="sch-action" value="playlist" checked> Show a playlist</label>
+            <label><input type="radio" name="sch-action" value="off"> Off time (blank)</label>
+          </div>
+          <label class="field" id="sch-pl-field">Playlist <select id="sch-playlist"></select></label>
+          <div class="row">
+            <label class="field"><span id="sch-time-label">At</span> <input id="sch-time" type="time" required></label>
+            <label class="field hidden" id="sch-until-field">Until <input id="sch-until" type="time"></label>
+          </div>
+          <fieldset class="sch-days-box">
+            <legend>Days</legend>
+            <div id="sch-days" class="sch-days"></div>
+            <div id="sch-quick" class="sch-quick">
+              <button type="button" class="small-btn ghost" data-days="all">Every day</button>
+              <button type="button" class="small-btn ghost" data-days="week">Weekdays</button>
+              <button type="button" class="small-btn ghost" data-days="weekend">Weekends</button>
+            </div>
+          </fieldset>
+          <label class="field">Name <small>(optional)</small> <input id="sch-name" maxlength="64"></label>
+          <div class="actions">
+            <button type="button" id="btn-sch-save" class="primary">Add rule</button>
+            <button type="button" id="btn-sch-cancel" class="ghost hidden">Cancel</button>
+          </div>
+          <p class="muted small">Runs on the Pi, by its clock and timezone, even with this page closed. A playlist
+            rule shows the playlist at that time (if the Pi was off then, it catches up when it starts, within 24 h).
+            During off time the sign is blank; messages sent meanwhile are kept and appear when it ends, and alerts
+            still show. An end time earlier than the start ends the next morning.</p>
         </form>
       </section>
 

@@ -126,6 +126,7 @@ class DisplayManager:
         self.source = "startup"
         self.updated_at = time.time()
         self._alert: _Alert | None = None
+        self._blank: dict | None = None  # scheduled "off" time: {reason, since, until}
         self._frame_on_sign: tuple | None = None
         self._strings_on_sign: dict[str, str] = {}
         self._text_on_sign: list[str] | None = None  # segments last written to TEXT A
@@ -259,6 +260,33 @@ class DisplayManager:
             self._notify()
         return futs
 
+    # ------------------------------------------------------------ scheduled "off" time
+    @property
+    def blanked(self) -> dict | None:
+        return self._blank
+
+    def set_blank(self, reason: str | None, until: float | None = None) -> list[Future]:
+        """Blank the sign (scheduled off time) or end it. While blank, new
+        messages update the saved state but are not drawn (like during an
+        alert); they appear when the off time ends. An alert still shows."""
+        with self._lock:
+            if reason is None and self._blank is None:
+                return []
+            if reason is not None and self._blank is not None and self._blank["reason"] == reason:
+                self._blank["until"] = until
+                return []
+            was = self._blank
+            self._blank = {"reason": reason, "since": time.time(), "until": until} if reason else None
+            if self._alert:
+                futs: list[Future] = []  # the alert stays up; its end draws the right thing
+            elif self._blank is None or was is None:
+                futs = self._render(self.state)
+            else:
+                futs = []  # one off period straight into another: already blank
+        log.info("sign %s", f"off ({reason})" if reason else "back on")
+        self._notify()
+        return futs
+
     def shutdown(self) -> None:
         self._ticker_stop.set()
         with self._lock:
@@ -350,7 +378,10 @@ class DisplayManager:
                     "state": self._alert.state.model_dump(),
                 }
             effective = self._alert.state if self._alert else self.state
+            if self._blank and not self._alert:
+                effective = ClearState()
             return {
+                "blank": dict(self._blank) if self._blank else None,
                 "showing": effective.model_dump(),
                 "rendered": self._rendered(effective),
                 "dynamic": self._is_dynamic(effective),
@@ -728,6 +759,8 @@ class DisplayManager:
         self.state, self.source, self.updated_at = new, source, time.time()
         if self._alert:
             futs, deferred = [], True
+        elif self._blank:
+            futs, deferred = self._render(new), True  # stays blank (stops an old rotation)
         else:
             futs, deferred = self._render(new), False
         self._schedule_persist(immediate=not isinstance(new, LiveState))
@@ -738,6 +771,12 @@ class DisplayManager:
 
     def _render(self, state: DisplayState, force: bool = True) -> list[Future]:
         """force=False (dynamic ticker): skip the TEXT write if nothing changed."""
+        if self._blank is not None and not (self._alert and state is self._alert.state):
+            # scheduled off time: keep the sign blank, whatever the state is
+            self._stop_rotation()
+            if self._anim_state is not None:
+                self._arm_anim(None)
+            return self._write_segments(self._segments(ClearState()), force=False)
         if isinstance(state, TextState) and self._is_timed(state):
             return self._render_rotation(state, force)
         if state is not self._rot_state:

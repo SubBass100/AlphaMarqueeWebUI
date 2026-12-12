@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS graphics (
     updated_at  REAL NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS graphics_kind_name ON graphics(kind, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS schedules (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    data        TEXT NOT NULL,          -- JSON {playlist (id), days, time, enabled, name, last_run, last_error}
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -220,6 +226,48 @@ class Store:
         if existing:
             return self.update_graphic(kind, existing["id"], existing["name"], data)  # type: ignore[return-value]
         return self.create_graphic(kind, name, data)
+
+    # ---------------------------------------------------------------- schedules
+    @staticmethod
+    def _schedule(row: sqlite3.Row) -> dict:
+        return {**json.loads(row["data"]), "id": row["id"], "created_at": row["created_at"],
+                "updated_at": row["updated_at"]}
+
+    def list_schedules(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM schedules ORDER BY id").fetchall()
+        return [self._schedule(r) for r in rows]
+
+    def get_schedule(self, sid: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM schedules WHERE id=?", (sid,)).fetchone()
+        return self._schedule(row) if row else None
+
+    def create_schedule(self, data: dict) -> dict:
+        now = time.time()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO schedules(data, created_at, updated_at) VALUES(?,?,?)", (json.dumps(data), now, now)
+            )
+            self._db.commit()
+        return self.get_schedule(cur.lastrowid)  # type: ignore[return-value]
+
+    def update_schedule(self, sid: int, data: dict, touch: bool = True) -> dict | None:
+        """touch=False: bookkeeping (last_run) only, keeps updated_at."""
+        with self._lock:
+            if touch:
+                cur = self._db.execute("UPDATE schedules SET data=?, updated_at=? WHERE id=?",
+                                       (json.dumps(data), time.time(), sid))
+            else:
+                cur = self._db.execute("UPDATE schedules SET data=? WHERE id=?", (json.dumps(data), sid))
+            self._db.commit()
+        return self.get_schedule(sid) if cur.rowcount else None
+
+    def delete_schedule(self, sid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM schedules WHERE id=?", (sid,))
+            self._db.commit()
+        return cur.rowcount > 0
 
     # ---------------------------------------------------------------- kv
     def get(self, key: str):
