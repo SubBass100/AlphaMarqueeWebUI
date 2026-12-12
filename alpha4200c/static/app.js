@@ -4,6 +4,8 @@ import * as ab from "./animbuilder.js";
 import * as sch from "./schedule.js";
 
 const $ = (id) => document.getElementById(id);
+const STALE_SERVICE = "The service on the Pi is older than this page: restart it " +
+  "(sudo systemctl restart alpha4200c), then reload.";
 const api = async (method, path, body) => {
   const res = await fetch(path, {
     method,
@@ -16,8 +18,14 @@ const api = async (method, path, body) => {
     const d = data.detail;
     const msg = Array.isArray(d) ? d.map((e) => `${e.loc?.slice(1).join(".") || ""} ${e.msg}`).join("; ")
       : d && typeof d === "object" ? `${d.message}${d.errors?.length ? `: ${d.errors[0].message}` : ""}` : d;
-    const err = new Error(msg || `${res.status} ${res.statusText}`);
+    // FastAPI's bare "Not Found" means the route doesn't exist: after a `git pull`
+    // the page is new (static files are read from disk) but the service still
+    // runs the old code until it is restarted.
+    const stale = res.status === 404 && d === "Not Found" && path.startsWith("/api/");
+    const err = new Error(stale ? STALE_SERVICE : msg || `${res.status} ${res.statusText}`);
     err.detail = d;
+    err.status = res.status;
+    err.stale = stale;
     throw err;
   }
   return data;

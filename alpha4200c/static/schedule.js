@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 let saved = []; // [{id, name, pages, count, schedules}]
+let loadError = null; // why the saved playlists couldn't be loaded
 let loaded = null; // {id, name, snapshot}: the saved playlist open in the editor
 let overview = null; // GET /api/schedules
 let editingRule = null; // id of the rule loaded in the form
@@ -50,7 +51,12 @@ export async function setupSchedule(c) {
 const canon = (pages) => JSON.stringify(pages, (k, v) => (v === null || v === undefined ? undefined : v));
 
 export async function refreshPlaylists() {
-  saved = await ctx.api("GET", "/api/playlists").catch(() => saved);
+  try {
+    saved = await ctx.api("GET", "/api/playlists");
+    loadError = null;
+  } catch (err) {
+    loadError = err.message; // e.g. the service hasn't been restarted after an update
+  }
   if (loaded && !saved.some((p) => p.id === loaded.id)) loaded = null; // deleted elsewhere
   renderPlaylists();
   fillPlaylistSelect();
@@ -97,6 +103,14 @@ function renderLoaded() {
 function renderPlaylists() {
   const ul = $("saved-playlists");
   ul.innerHTML = "";
+  if (loadError) {
+    const li = document.createElement("li");
+    li.className = "empty load-error";
+    li.textContent = `⚠ Couldn't load saved playlists. ${loadError}`;
+    ul.append(li);
+    renderLoaded();
+    return;
+  }
   if (!saved.length) {
     ul.innerHTML = '<li class="empty">No saved playlists yet. Build one above, then “Save as…”.</li>';
     renderLoaded();
@@ -182,7 +196,13 @@ async function saveAs(e) {
 export async function refreshSchedules() {
   try {
     overview = await ctx.api("GET", "/api/schedules");
-  } catch {
+  } catch (err) {
+    const ul = $("schedules");
+    ul.innerHTML = "";
+    const li = document.createElement("li");
+    li.className = "empty load-error";
+    li.textContent = `⚠ Couldn't load the schedule. ${err.message}`;
+    ul.append(li);
     return;
   }
   renderRules();

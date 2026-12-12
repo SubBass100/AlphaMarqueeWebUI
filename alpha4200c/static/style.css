@@ -279,3 +279,4 @@ body.tab-graphics .preview-card { position: sticky; top: var(--topbar-h, 56px); 
 .sch-on { display: flex; align-items: center; }
 #schedules li.sch-active { border-color: #3a4380; background: #1d2240; }
 #schedules li.sch-error .meta { color: #ffb4a8; }
+.list .empty.load-error { color: #ffb4a8; justify-content: flex-start; }
