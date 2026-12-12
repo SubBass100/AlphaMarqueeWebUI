@@ -479,12 +479,34 @@ as codes:
   current screen's text and does not touch the timer.
 - `snapshot()["rotation"]` = `{index, count, seconds, next_in}` or null.
 - Dashboard playlist (`app.js`): one row per *screen*. `playlistGroups()`
-  groups a top+bottom pair, so Edit, ↑, ✕ and seconds act on the pair
-  (the duration lives on the top page). **Edit** loads the screen into the
-  editor and tracks it by object identity (`editingPage`), so moving rows
-  doesn't break it. "Update page N" splices the editor's pages back in, keeping
-  the duration and any non-top/bottom position. "Send rotation" commits an
-  open edit first. `editingPageIndex` is part of the autosaved draft.
+  groups a top+bottom pair, so ☰, Edit, ⧉, ↑, ✕ and seconds act on the pair
+  (the duration lives on the top page). Reordering and copying go through
+  `screenSlices()` + `moveScreen()` / `duplicateScreen()`, which rebuild the
+  array **in place from the same page objects** (only the copy is a
+  `structuredClone`), so `editingPage` keeps pointing at its screen.
+  - ☰ drag: pointer events on the handle only (`touch-action: none` on the
+    handle, so touch scrolling elsewhere still works), pointer capture, a
+    `.drop-line` indicator, auto-scroll near the screen edge. Alt+↑/↓ on a
+    focused handle moves the row and keeps focus on it.
+  - ⧉ copies everything, an animation page only its `{"anim"}` reference
+    (frames stay shared, uploaded once).
+  - "Replace animation…": the "from" list is the animations the playlist
+    uses, grouped by `animKey()` (id and old name refs to the same animation
+    are one entry); replacing always writes the id. Pages store the id as a
+    string (`ab.findAnim` still reads names, so old name refs work).
+  - `POST /api/playlist/plan` (`DisplayManager.plan_playlist`) is a dry run
+    of the same decisions as `_render_rotation`: path `single`,
+    `sign-timed`, `seamless`, `sequence`, `pi` or `invalid`, with the reason
+    (`_sequence(state, why)` collects why it fell back: every page repeats,
+    picture pool full (`_pool_full_reason`), TEXT over `text_file_size`).
+    `checkPlan()` calls it 250 ms after any playlist change, shows
+    `#pl-warning` for `pi`/`invalid`, and the summary line says "Pi-switched".
+    Never writes to the sign or the picture caches (`PictureSlots.plan` is pure).
+  - **Edit** loads the screen into the editor and tracks it by object
+    identity (`editingPage`), so moving or copying rows doesn't break it.
+    "Update page N" splices the editor's pages back in, keeping the duration
+    and any non-top/bottom position. "Send rotation" commits an open edit
+    first. `editingPageIndex` is part of the autosaved draft.
 
 ## Persistence (nothing the user makes may be lost on reboot/update)
 

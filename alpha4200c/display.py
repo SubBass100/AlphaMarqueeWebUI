@@ -844,7 +844,7 @@ class DisplayManager:
         mode = p.mode if p.mode in SEAMLESS_MODES else "hold"
         return p.model_copy(update={"mode": mode, "special": None})
 
-    def _sequence(self, state: TextState) -> _Sequence | None:
+    def _sequence(self, state: TextState, why: list[str] | None = None) -> _Sequence | None:
         """One TEXT file for the whole timed playlist, or None if it can't be used.
 
         Used when at least one screen plays its transition once. Every screen is
@@ -854,12 +854,15 @@ class DisplayManager:
         Falls back (None) when the file would exceed text_file_size.
         """
         steps = self._steps(state)
+        why = why if why is not None else []
         if all(any(loops(p) for p in group) for group, _ in steps):
+            why.append("every page repeats its transition")
             return None  # every page wants the old repeating behaviour
-        try:  # every icon of the playlist must be on the sign at once
+        try:  # every icon and animation frame of the playlist must be on the sign at once
             pics = self._plan_icons(self._pictures(state.pages))
         except PoolFull:
-            log.info("playlist uses more icons than icon files; the Pi will switch pages")
+            log.info("playlist uses more pictures than picture files; the Pi will switch pages")
+            why.append(self._pool_full_reason(state))
             return None
         labels = pics[0]
         t = self.timing()
@@ -886,10 +889,65 @@ class DisplayManager:
                 first, cycle = hold + (trans if animated else 0), hold
             segments += main + filler * n
             est.append(round(first + cycle * n, 1))
-        if sum(len(s) for s in segments) > self.cfg.text_file_size:
+        size = sum(len(s) for s in segments)
+        if size > self.cfg.text_file_size:
             log.info("playlist too long for one TEXT file; the Pi will switch pages (brief blank)")
+            why.append(
+                f"too many pages for the sign's text memory ({size} bytes, text_file_size is "
+                f"{self.cfg.text_file_size}): shorten animation pages or lower repeat"
+            )
             return None
         return _Sequence(segments, est, pics=pics)
+
+    def _picture_counts(self, pages: list[Page]) -> tuple[int, int]:
+        """(distinct icons, distinct animation frames) the pages call."""
+        keys = self._pictures(pages)
+        frames = sum(1 for k in keys if k.startswith(ANIM_NS))
+        return len(keys) - frames, frames
+
+    def _pool_full_reason(self, state: TextState) -> str:
+        icons, frames = self._picture_counts(state.pages)
+        n_icons, n_anims = len(self.sign.icon_labels), len(self.sign.anim_labels)
+        if frames > n_anims:
+            return (f"the playlist's animations have {frames} different frames, but only {n_anims} animation "
+                    "picture files (sign.anim_pool_size): use fewer or shorter animations, or raise anim_pool_size")
+        return (f"the playlist uses {icons} different icons, but only {n_icons} icon files "
+                "(sign.icon_pool_size)")
+
+    def plan_playlist(self, req) -> dict:
+        """Dry run: how would the sign show these pages? Writes nothing.
+
+        path: "single" (one screen), "sign-timed" (no seconds: the sign
+        rotates), "seamless" (STRING swaps), "sequence" (the sign runs one
+        TEXT file), "pi" (the Pi writes each screen, brief blank) or
+        "invalid" (the sign can't take it at all; reason says why).
+        """
+        out: dict = {
+            "text_limit": self.cfg.text_file_size,
+            "icon_pool": len(self.sign.icon_labels), "anim_pool": len(self.sign.anim_labels),
+        }
+        with self._lock:
+            try:
+                state = self._text_state(req)
+                out["icons"], out["anim_frames"] = self._picture_counts(state.pages)
+                self._validate(state)
+            except protocol.ProtocolError as e:
+                return {**out, "path": "invalid", "reason": str(e)}
+            out["screens"] = len(self._steps(state))
+            if not self._is_timed(state):
+                path = "single" if out["screens"] == 1 else "sign-timed"
+                reason = ""
+                if out["anim_frames"] > out["anim_pool"] or out["icons"] > out["icon_pool"]:
+                    path, reason = "invalid", self._pool_full_reason(state)
+                return {**out, "path": path, "reason": reason}
+            if self._seamless_plan(state) is not None:
+                return {**out, "path": "seamless", "reason": ""}
+            why: list[str] = []
+            seq = self._sequence(state, why)
+            if seq is not None:
+                return {**out, "path": "sequence", "reason": "",
+                        "text_bytes": sum(len(s) for s in seq.segments)}
+            return {**out, "path": "pi", "reason": why[0] if why else ""}
 
     def _write_sequence(self, state: TextState, force: bool) -> list[Future]:
         seq = self._sequence(state)

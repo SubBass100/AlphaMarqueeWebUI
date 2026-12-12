@@ -150,6 +150,20 @@
       </p>
       <ol id="playlist" class="list"></ol>
       <p id="pl-seamless" class="small pl-seamless hidden" role="status"></p>
+      <p id="pl-warning" class="small pl-warning hidden" role="alert"></p>
+      <div class="pl-tools">
+        <button type="button" id="btn-pl-replace-open" class="small-btn" aria-expanded="false"
+                aria-controls="pl-replace" disabled>Replace animation…</button>
+      </div>
+      <div id="pl-replace" class="pl-replace hidden">
+        <label for="pl-rep-from">Replace</label>
+        <select id="pl-rep-from"></select>
+        <label for="pl-rep-to">with</label>
+        <select id="pl-rep-to"></select>
+        <button type="button" id="btn-pl-replace" class="small-btn primary">Replace</button>
+        <p class="muted small">Every page using the first animation switches to the second. Seconds, mode and
+          other pages are kept.</p>
+      </div>
       <div class="actions">
         <button type="button" id="btn-addpage">+ Add current as page</button>
         <button type="button" id="btn-pvplaylist">Preview</button>

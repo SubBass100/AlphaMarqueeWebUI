@@ -114,6 +114,23 @@ ol.list li::before { counter-increment: page; content: counter(page); color: var
 .pl-seamless { margin: 8px 0 4px; padding: 6px 10px; border-radius: 7px; }
 .pl-seamless.ok { color: var(--green); background: #12241a; border: 1px solid #245c37; }
 .pl-seamless.warn { color: #ffd08a; background: #2b2210; border: 1px solid #6b4a10; }
+.pl-warning { margin: 6px 0 4px; padding: 6px 10px; border-radius: 7px;
+  color: #ffb4a8; background: #2d1512; border: 1px solid #7a2a20; }
+.pl-tools { display: flex; gap: 8px; margin: 6px 0; }
+.pl-replace { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 8px;
+  padding: 8px 10px; border: 1px solid var(--line, #333); border-radius: 8px; }
+.pl-replace select { width: auto; min-width: 9em; max-width: 100%; }
+.pl-replace p { flex-basis: 100%; margin: 2px 0 0; }
+#playlist { position: relative; }
+#playlist .drag-handle { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: none; border: 1px solid transparent; color: inherit; opacity: .7;
+  padding: 4px 6px; min-width: 30px; min-height: 30px; font-size: 15px; line-height: 1; }
+#playlist .drag-handle:hover, #playlist .drag-handle:focus-visible { opacity: 1; border-color: var(--line, #444); }
+#playlist li.dragging { opacity: .5; }
+#playlist li.dragging .drag-handle { cursor: grabbing; }
+#playlist .drop-line { position: absolute; left: 0; right: 0; height: 4px; border-radius: 2px;
+  background: var(--accent, #ffa000); pointer-events: none; display: none; z-index: 2; }
+#playlist .drop-line.show { display: block; }
 .dur { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .dur input { width: 70px; padding: 3px 6px; }
 .dur.paired { font-style: italic; }

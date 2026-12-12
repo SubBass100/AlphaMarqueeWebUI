@@ -228,6 +228,11 @@ def create_app(cfg: AppConfig | None = None, *, weather_fetch=None) -> FastAPI:
         await run_in_threadpool(svc.store.add_recent, req.model_dump(exclude_none=True, exclude_defaults=True))
         return await _respond(result)
 
+    @app.post("/api/playlist/plan")
+    async def playlist_plan(req: DisplayRequest):
+        """Dry run: which path (seamless / sign-run / Pi-switched) these pages would take, and why."""
+        return await run_in_threadpool(svc.manager.plan_playlist, req)
+
     # ------------------------------------------------------------ persistence
     @app.get("/api/draft")
     async def get_draft():

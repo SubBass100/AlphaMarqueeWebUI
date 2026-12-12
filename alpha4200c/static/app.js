@@ -379,6 +379,13 @@ function bind() {
     renderPlaylist();
     toast(secs ? `Every page shows for ${secs} s` : "Pages use the sign's own timing");
   };
+  $("btn-pl-replace-open").onclick = () => {
+    const box = $("pl-replace");
+    box.classList.toggle("hidden");
+    $("btn-pl-replace-open").setAttribute("aria-expanded", String(!box.classList.contains("hidden")));
+    if (!box.classList.contains("hidden")) $("pl-rep-from").focus();
+  };
+  $("btn-pl-replace").onclick = replaceAnimation;
   $("btn-clearplaylist").onclick = () => {
     if (playlist.length && !confirm("Remove every page from the playlist?")) return;
     playlist = []; editingPage = null; renderPlaylist();
@@ -496,25 +503,34 @@ function renderPlaylist() {
   scheduleDraftSave();
   const ol = $("playlist");
   ol.innerHTML = "";
+  renderReplaceControl();
+  schedulePlanCheck();
   if (!playlist.length) {
     ol.innerHTML = '<li class="empty">Empty. Add pages to build a rotation of messages.</li>';
+    updatePageEditUI();
+    updateSeamlessHint([]);
     return;
   }
   // One row per screen: a top line followed by a bottom line shows together,
-  // so the pair is edited, timed, moved and removed as one page.
+  // so the pair is edited, timed, moved, copied and removed as one page.
   const groups = playlistGroups();
   groups.forEach((g, n) => {
     const p = playlist[g.start];
     const bottom = g.count === 2 ? playlist[g.start + 1] : null;
     const li = document.createElement("li");
+    li.dataset.screen = n;
     if (p === editingPage) li.classList.add("editing-row");
-    li.innerHTML = `<span class="swatch"></span><div class="grow"><div class="meta"></div></div>
+    li.innerHTML = `<button type="button" class="drag-handle" title="Drag to reorder (or focus and press Alt+↑ / Alt+↓)"
+         aria-label="Reorder page ${n + 1}: Alt+Up or Alt+Down moves it">☰</button>
+      <span class="swatch"></span><div class="grow"><div class="meta"></div></div>
       <label class="dur"><input type="number" min="1" max="3600" step="1" placeholder="auto"
          aria-label="Seconds to show page ${n + 1}"> s</label>
       <label class="rep"><input type="checkbox" aria-label="Repeat the transition of page ${n + 1}">↻</label>
-      <button type="button" class="small-btn" title="Edit this page in the editor above">Edit</button>
-      <button type="button" class="small-btn ghost" title="Move up" aria-label="Move page ${n + 1} up">↑</button>
-      <button type="button" class="small-btn ghost" title="Remove" aria-label="Remove page ${n + 1}">✕</button>`;
+      <button type="button" class="small-btn" data-act="edit" title="Edit this page in the editor above">Edit</button>
+      <button type="button" class="small-btn ghost" data-act="dup" title="Duplicate: insert a copy below"
+         aria-label="Duplicate page ${n + 1}">⧉</button>
+      <button type="button" class="small-btn ghost" data-act="up" title="Move up" aria-label="Move page ${n + 1} up">↑</button>
+      <button type="button" class="small-btn ghost" data-act="rm" title="Remove" aria-label="Remove page ${n + 1}">✕</button>`;
     li.querySelector(".swatch").style.background = cssOf(p.color || defaults().color);
     const extra = p.position !== "middle" && !bottom ? ` · ${p.position}` : "";
     const icons = [p.icon, bottom?.icon].filter(Boolean).map(gfx.iconLabel);
@@ -528,6 +544,9 @@ function renderPlaylist() {
       p.duration = parseDuration(dur.value);
       if (bottom) bottom.duration = null;
       dur.value = p.duration ?? "";
+      scheduleDraftSave();
+      updateSeamlessHint(playlistGroups());
+      schedulePlanCheck(); // keep focus: no full re-render
     });
     const rep = li.querySelector(".rep input");
     const cont = isContinuous(p) || (bottom && isContinuous(bottom));
@@ -543,28 +562,175 @@ function renderPlaylist() {
       if (bottom) bottom.repeat = p.repeat;
       renderPlaylist();
     });
-    const [editBtn, up, rm] = li.querySelectorAll("button");
+    const btn = (act) => li.querySelector(`[data-act=${act}]`);
+    const editBtn = btn("edit");
     editBtn.onclick = () => (p.anim ? ab.editAnimation(p.anim) : editPlaylistPage(g.start));
     if (p.anim) {
       editBtn.title = "Edit this animation in the animation builder";
       if (!ab.findAnim(p.anim)) li.querySelector(".meta").textContent += " (deleted: shows nothing)";
     }
-    up.onclick = () => {
-      if (!n) return;
-      const prev = groups[n - 1];
-      const moved = playlist.splice(g.start, g.count);
-      playlist.splice(prev.start, 0, ...moved);
-      renderPlaylist();
-    };
-    rm.onclick = () => {
+    btn("dup").onclick = () => duplicateScreen(n);
+    btn("up").onclick = () => { if (n) moveScreen(n, n - 1); };
+    btn("rm").onclick = () => {
       if (p === editingPage) editingPage = null;
       playlist.splice(g.start, g.count);
       renderPlaylist();
     };
+    const handle = li.querySelector(".drag-handle");
+    handle.addEventListener("keydown", (e) => {
+      if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      const to = n + (e.key === "ArrowUp" ? -1 : 1);
+      if (to < 0 || to >= groups.length) return;
+      moveScreen(n, to);
+      $("playlist").querySelector(`li[data-screen="${to}"] .drag-handle`)?.focus();
+    });
+    handle.addEventListener("pointerdown", (e) => startDrag(e, li, n));
     ol.append(li);
   });
   updatePageEditUI();
   updateSeamlessHint(groups);
+}
+
+// The pages of each screen, as arrays (the page objects themselves, not copies:
+// editingPage is tracked by identity and must follow its screen).
+const screenSlices = () => playlistGroups().map((g) => playlist.slice(g.start, g.start + g.count));
+
+/** Move screen `from` so it ends up at screen index `to` (a pair moves as one). */
+function moveScreen(from, to) {
+  const slices = screenSlices();
+  if (from === to || from < 0 || from >= slices.length) return;
+  const [moved] = slices.splice(from, 1);
+  slices.splice(Math.max(0, Math.min(to, slices.length)), 0, moved);
+  playlist.splice(0, playlist.length, ...slices.flat());
+  renderPlaylist();
+}
+
+/** Insert a deep copy of screen n right below it. Animation pages copy only
+ *  their {anim} reference, so the frames (and their upload) stay shared. */
+function duplicateScreen(n) {
+  const slices = screenSlices();
+  const copy = slices[n].map((pg) => structuredClone(pg));
+  slices.splice(n + 1, 0, copy);
+  playlist.splice(0, playlist.length, ...slices.flat());
+  renderPlaylist();
+  toast(`Page ${n + 1} duplicated as page ${n + 2}`);
+}
+
+// ---- drag a row by its ☰ handle (pointer events: mouse, pen and touch)
+let drag = null;
+function startDrag(e, li, from) {
+  if (e.button !== 0 && e.pointerType === "mouse") return;
+  e.preventDefault(); // no text selection; the handle has touch-action: none, so no page scroll
+  const handle = e.currentTarget;
+  handle.setPointerCapture(e.pointerId);
+  const ol = $("playlist");
+  const line = document.createElement("div");
+  line.className = "drop-line";
+  ol.append(line);
+  li.classList.add("dragging");
+  drag = { from, to: from, li, ol, line, handle, id: e.pointerId, startY: e.clientY, moved: false };
+  const move = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (Math.abs(ev.clientY - drag.startY) > 4) drag.moved = true;
+    const rows = [...ol.querySelectorAll(":scope > li[data-screen]")];
+    let slot = rows.length; // insertion point between rows (0..n)
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (ev.clientY < r.top + r.height / 2) { slot = i; break; }
+    }
+    const olTop = ol.getBoundingClientRect().top;
+    const ref = rows[slot] ? rows[slot].getBoundingClientRect().top : rows[rows.length - 1].getBoundingClientRect().bottom;
+    line.style.top = `${ref - olTop - 5}px`; // in the 6px gap between rows
+    line.classList.toggle("show", drag.moved && slot !== drag.from && slot !== drag.from + 1);
+    drag.to = slot > drag.from ? slot - 1 : slot; // final index once the row is taken out
+    // keep the drop point visible when dragging near the edge of the screen
+    if (ev.clientY < 60) window.scrollBy(0, -12);
+    else if (ev.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+  };
+  const end = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    line.remove();
+    li.classList.remove("dragging");
+    if (ev.type === "pointerup" && d.moved && d.to !== d.from) moveScreen(d.from, d.to);
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+
+// ---- replace one animation with another on every page that uses it
+// Pages store the animation's id (as a string). Older pages may hold its
+// name: findAnim() reads both, and a replacement always writes the id.
+const animKey = (ref) => { const a = ab.findAnim(ref); return a ? `id:${a.id}` : `ref:${ref}`; };
+
+function renderReplaceControl() {
+  const from = $("pl-rep-from"), to = $("pl-rep-to"), toggle = $("btn-pl-replace-open");
+  const used = new Map(); // key -> {label, count}
+  for (const p of playlist) {
+    if (!p.anim) continue;
+    const k = animKey(p.anim);
+    const u = used.get(k) || { label: ab.animLabel(p.anim) + (ab.findAnim(p.anim) ? "" : " (deleted)"), count: 0 };
+    u.count++;
+    used.set(k, u);
+  }
+  toggle.disabled = !used.size;
+  toggle.title = used.size ? "Swap an animation on every playlist page that uses it" : "No playlist page is an animation";
+  if (!used.size) $("pl-replace").classList.add("hidden");
+  const keepFrom = from.value, keepTo = to.value;
+  from.innerHTML = "";
+  for (const [k, u] of used) from.add(new Option(`${u.label} (${u.count} page${u.count > 1 ? "s" : ""})`, k));
+  if ([...from.options].some((o) => o.value === keepFrom)) from.value = keepFrom;
+  to.innerHTML = "";
+  for (const a of ab.anims.list) to.add(new Option(a.name, String(a.id)));
+  if ([...to.options].some((o) => o.value === keepTo)) to.value = keepTo;
+  $("btn-pl-replace").disabled = !used.size || !to.options.length;
+}
+
+function replaceAnimation() {
+  const fromKey = $("pl-rep-from").value, toId = $("pl-rep-to").value;
+  const target = ab.findAnim(toId);
+  if (!fromKey || !target) return toast("Choose both animations", true);
+  if (fromKey === `id:${target.id}`) return toast("That's the same animation", true);
+  let n = 0;
+  for (const p of playlist) {
+    if (p.anim && animKey(p.anim) === fromKey) { p.anim = String(target.id); n++; }
+  }
+  renderPlaylist();
+  toast(`Replaced on ${n} page${n === 1 ? "" : "s"} with “${target.name}”`);
+}
+
+// ---- ask the Pi which way it would play the playlist (dry run, writes nothing)
+let planTimer = null, planSeq = 0, lastPlan = null;
+function schedulePlanCheck() {
+  clearTimeout(planTimer);
+  planTimer = setTimeout(checkPlan, 250);
+}
+async function checkPlan() {
+  const seq = ++planSeq;
+  const warn = $("pl-warning");
+  if (playlist.length < 2) { lastPlan = null; warn.classList.add("hidden"); return; }
+  let plan;
+  try {
+    plan = await api("POST", "/api/playlist/plan", { pages: playlist });
+  } catch (err) {
+    plan = { path: "invalid", reason: err.detail ? String(err.detail?.message || err.detail) : err.message };
+  }
+  if (seq !== planSeq) return; // a newer change is already being checked
+  lastPlan = plan;
+  updateSeamlessHint(playlistGroups());
+  warn.classList.toggle("hidden", !["pi", "invalid"].includes(plan.path) || !plan.reason);
+  if (plan.path === "pi") {
+    warn.textContent = `⚠ The Pi will switch these pages itself (the sign blanks briefly between pages, ` +
+      `and animation frames are uploaded again each time): ${plan.reason}.`;
+  } else if (plan.path === "invalid") {
+    warn.textContent = `⚠ The sign can't show this playlist: ${plan.reason}`;
+  }
 }
 
 // Mirrors display.loops(): effects with nothing to "play once" (scrolling text, animations)
@@ -601,6 +767,11 @@ function seamlessReason(groups) {
 function updateSeamlessHint(groups) {
   const el = $("pl-seamless");
   const reason = seamlessReason(groups);
+  if (lastPlan?.path === "pi" && reason !== null && reason !== "sign-timed") {
+    el.className = "small pl-seamless warn";
+    el.textContent = "⚠ Pi-switched: the Pi writes one page at a time, so the sign blanks briefly between pages.";
+    return;
+  }
   el.classList.toggle("hidden", reason === null || reason === "sign-timed");
   if (reason === null || reason === "sign-timed") return;
   // Mirrors DisplayManager._sequence: any play-once page -> the sign runs the playlist itself

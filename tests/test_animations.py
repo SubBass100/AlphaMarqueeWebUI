@@ -168,6 +168,41 @@ def _app(tmp_path, **sign):
     return TestClient(create_app(cfg))
 
 
+def test_plan_reports_path_and_reason(link, cfg, store):
+    """The dashboard's dry run names the path the playlist would take, and why."""
+    sc = cfg.sign.model_copy(update={"anim_pool_size": 2})
+    m = DisplayManager(AlphaSign(link, sc, cfg.serial), sc, store)
+    try:
+        save(store, "blink", BLINK)
+        save(store, "other", {**BLINK, "frames": [{"delay_ms": 250, "rows": ["AAAA", "...."]}]})
+        before = len(payloads(link))
+        seq = m.plan_playlist(DisplayRequest(pages=[Page(anim="blink", duration=9), Page(text="Hi", duration=9)]))
+        assert seq["path"] == "sequence" and seq["anim_frames"] == 2 and seq["anim_pool"] == 2
+        # a duplicated page shares its frames: still fits
+        dup = m.plan_playlist(DisplayRequest(pages=[Page(anim="blink", duration=9)] * 2 + [Page(text="Hi", duration=9)]))
+        assert dup["path"] == "sequence" and dup["anim_frames"] == 2
+        pool = m.plan_playlist(DisplayRequest(pages=[Page(anim="blink", duration=9), Page(anim="other", duration=9)]))
+        assert pool["path"] == "pi" and "3 different frames" in pool["reason"] and "anim_pool_size" in pool["reason"]
+        seamless = m.plan_playlist(DisplayRequest(pages=[Page(text="A", duration=5), Page(text="B", duration=5)]))
+        assert seamless["path"] == "seamless"
+        assert m.plan_playlist(DisplayRequest(pages=[Page(anim="gone", duration=5), Page(text="B")]))["path"] == "invalid"
+        assert len(payloads(link)) == before  # a dry run writes nothing
+    finally:
+        m.shutdown()
+
+
+def test_plan_text_memory_reason(link, cfg, store):
+    sc = cfg.sign.model_copy(update={"anim_pool_size": 2, "text_file_size": 120})
+    m = DisplayManager(AlphaSign(link, sc, cfg.serial), sc, store)
+    try:
+        save(store, "blink", BLINK)
+        r = m.plan_playlist(DisplayRequest(pages=[Page(anim="blink", duration=60), Page(text="Hi", duration=5)]))
+        assert r["path"] == "pi" and "too many pages for the sign's text memory" in r["reason"]
+        assert "lower repeat" in r["reason"]
+    finally:
+        m.shutdown()
+
+
 def test_api_crud_display_reboot_backup(tmp_path):
     with _app(tmp_path) as c:
         bad = c.post("/api/animations", json={**BLINK, "name": "x", "frames": [{"rows": ["RRRR"]}]})
@@ -182,6 +217,9 @@ def test_api_crud_display_reboot_backup(tmp_path):
         assert v["sign"]["fits"] and v["sign"]["distinct_frames"] == 2
         assert c.post("/api/display", json={"anim": "blink"}).status_code == 200
         assert c.get("/api/debug/packets").json()  # something was sent
+        plan = c.post("/api/playlist/plan", json={"pages": [{"anim": str(gid), "duration": 9},
+                                                             {"anim": str(gid), "duration": 9}]}).json()
+        assert plan["path"] in ("sequence", "pi") and plan["anim_frames"] == 2
         exported = c.get(f"/api/animations/{gid}/export").json()
         assert gf.validate(exported)["frames"][1]["rows"] == ["GG..", "..GG"]
         backup = c.get("/api/backup").json()

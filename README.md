@@ -60,6 +60,7 @@ Interactive docs are at `/docs`.
 | GET/PUT/DELETE | `/api/animations/{id}` | read (with a `sign` fit report) / update / delete |
 | GET | `/api/animations/{id}/export` | portable `alpha-anim` JSON |
 | POST | `/api/graphics/import-image` | GIF/PNG (base64) → `alpha-anim` document with a preview: fit/fill/stretch, scale, offset, brightness threshold, invert, max frames. Saves nothing |
+| POST | `/api/playlist/plan` | same body as `/api/display`; dry run that says how a playlist would play (`seamless`, `sequence` = the sign runs it, `pi` = the Pi switches pages with a brief blank, `invalid`) and why. Sends nothing |
 | POST | `/api/graphics/validate` | check an `alpha-anim` JSON document; returns errors (with frame/row/column), warnings, stats and a preview. Saves nothing |
 
 ```bash
@@ -97,6 +98,20 @@ curl -X POST localhost:8080/api/display -H 'Content-Type: application/json' \
 curl -X POST localhost:8080/api/alert -H 'Content-Type: application/json' \
   -d '{"text":"DOORBELL","seconds":10}'
 ```
+
+### Editing the rotation playlist (dashboard)
+
+- **☰** drags a row (mouse or touch; a 2-line screen moves as one). On a
+  focused ☰, **Alt+↑ / Alt+↓** moves the row. **↑** still works too.
+- **⧉** inserts a copy of the screen below it, with its seconds, repeat,
+  transition, colours and icons. A copied animation page still refers to the
+  same animation, so its frames are uploaded only once.
+- **Replace animation…** swaps one animation for another on every page that
+  uses it (seconds and transition are kept).
+- Under the list, the dashboard asks the Pi how it will play the playlist and
+  warns when it has to fall back to switching pages itself (brief blank
+  between pages): too many pages for the sign's text memory, or more
+  different animation frames than `sign.anim_pool_size`.
 
 Text formatting tags: `{red}` `{green}` `{amber}` `{yellow}` `{orange}`
 `{rainbow}` `{mix}`, fonts `{5high}` `{7high}` `{10high}` `{full}`, plus
